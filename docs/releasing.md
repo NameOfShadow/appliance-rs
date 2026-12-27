@@ -63,7 +63,7 @@ Push в main и pull request запускают `.github/workflows/ci.yml`, ко
 ```sh
 sudo apt-get update
 sudo apt-get install -y build-essential musl-tools flex bison bc libelf-dev \
-  libssl-dev python3 curl xz-utils bzip2 grub-pc-bin grub-common xorriso \
+  libssl-dev python3 curl xz-utils bzip2 rsync grub-pc-bin grub-common xorriso \
   mtools cpio qemu-system-x86 e2fsprogs
 rustup show active-toolchain
 rustup component add rust-docs
@@ -72,6 +72,9 @@ APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
 ```
 
 Для отдельной быстрой проверки: `./scripts/dev/check.sh`.
+BusyBox получает Linux UAPI headers через `make headers_install` из закреплённого
+kernel source tree в `build/linux-uapi/`. Для экспорта нужен `rsync`; путь
+добавляется через `-idirafter`, без подключения host glibc headers к musl.
 Nix/LLVM путь разработки сохраняется; release CI использует GCC, чтобы не
 зависеть от Nix daemon или конкретной версии LLVM.
 

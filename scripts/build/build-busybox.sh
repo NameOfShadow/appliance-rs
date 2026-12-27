@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+JOBS=${JOBS:-2}
+# musl-gcc on Ubuntu does not search the host's Linux UAPI headers. Export
+# sanitised headers from our pinned kernel, keeping glibc headers out of the
+# guest compiler's search path. Do not pass raw kernel include directories.
+UAPI="$PROJECT_ROOT/build/linux-uapi"
+nice -n 15 ionice -c 3 make -C "$PROJECT_ROOT/build/linux-7.3.11" \
+  -j"$JOBS" ARCH=x86 HOSTCC=gcc INSTALL_HDR_PATH="$UAPI" headers_install
 cd "$PROJECT_ROOT/build/busybox-1.37.0"
 
-JOBS=${JOBS:-2}
 nice -n 15 ionice -c 3 make allnoconfig
 python3 - "$PWD/.config" "$PROJECT_ROOT/config/busybox-appliance.config" <<'PY'
 from pathlib import Path
@@ -35,8 +41,10 @@ yes '' | nice -n 15 ionice -c 3 make oldconfig
 set -o pipefail
 nice -n 15 ionice -c 3 make -j"$JOBS" \
   CROSS_COMPILE="${BUSYBOX_CROSS_COMPILE-x86_64-unknown-linux-musl-}" \
-  CC="${BUSYBOX_CC:-x86_64-unknown-linux-musl-gcc}" busybox
+  CC="${BUSYBOX_CC:-x86_64-unknown-linux-musl-gcc}" \
+  CONFIG_EXTRA_CFLAGS="-idirafter $UAPI/include" busybox
 OUT="$PROJECT_ROOT/dist/busybox-minimal"
+mkdir -p "$(dirname "$OUT")"
 install -m 0755 busybox "$OUT"
 echo "Built $OUT"
 "$OUT" --list | sort

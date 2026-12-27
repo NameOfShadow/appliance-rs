@@ -28,7 +28,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential musl-tools \
-            flex bison bc libelf-dev libssl-dev python3 curl xz-utils bzip2 \
+            flex bison bc libelf-dev libssl-dev python3 curl xz-utils bzip2 rsync \
             grub-pc-bin grub-common xorriso mtools cpio qemu-system-x86 e2fsprogs
       - name: Install pinned Rust toolchain
         run: |

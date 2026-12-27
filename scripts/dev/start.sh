@@ -9,7 +9,7 @@ if ! command -v nix-shell >/dev/null 2>&1; then
 fi
 
 PROJECT_DIR="$PWD"
-exec nix-shell -p qemu pkgsCross.musl64.stdenv.cc gnumake gcc binutils flex bison bc perl elfutils llvmPackages_21.clang-unwrapped llvmPackages_21.llvm llvmPackages_21.lld rust-bindgen \
+exec nix-shell -p qemu pkgsCross.musl64.stdenv.cc gnumake gcc binutils flex bison bc perl rsync elfutils llvmPackages_21.clang-unwrapped llvmPackages_21.llvm llvmPackages_21.lld rust-bindgen \
   --run "cd '$PROJECT_DIR' && \
     (rustup target list --installed | grep -Fxq x86_64-unknown-linux-musl || rustup target add x86_64-unknown-linux-musl) && \
     (rustup component list --installed | grep -Fxq rust-src || rustup component add rust-src) && \
