@@ -1,4 +1,4 @@
-# GitHub и выпуск 0.1.0
+# GitHub и выпуск 0.1.1
 
 Целевой репозиторий: `https://github.com/NameOfShadow/appliance-rs`.
 Подготовка файлов не создаёт репозиторий на GitHub и не публикует релиз.
@@ -40,7 +40,8 @@ Push в main и pull request запускают `.github/workflows/ci.yml`, ко
    Rust в ядре не нужен: PID 1 и SDK работают в userspace.
 5. Собирает статический CLI, backend и соответствующие исходники с лицензиями.
 6. Устанавливает именно полученный backend в отдельный временный кэш, создаёт
-   свежий проект и собирает ISO без исходного backend checkout.
+   свежий проект и собирает ISO без исходного backend checkout. Затем переносит
+   собранный проект, удаляет SDK link и повторяет сборку с недоступным registry.
 7. Через установленный архив собирает runtime-check и шесть раз запускает QEMU TCG:
    службы, сеть, таймауты, SIGKILL, миграции, persistence, ACPI shutdown и данные
    после следующего запуска. Firewall проходит три загрузки; остальные профили
@@ -50,7 +51,7 @@ Push в main и pull request запускают `.github/workflows/ci.yml`, ко
 
 Сборка использует JOBS=2 и ограничение памяти из kernel script; полный проход
 может занять значительное время. CI не использует пользовательский data.vdi.
-Старый локальный output `dist/releases/0.1.0` нужно переместить перед повторной
+Старый локальный output `dist/releases/0.1.1` нужно переместить перед повторной
 сборкой: скрипт отказывается перезаписывать результаты.
 Сборка из Git требует чистый закоммиченный checkout, чтобы commit в release.json
 точно соответствовал исходникам. Изменённые upstream source files в build/
@@ -68,7 +69,7 @@ sudo apt-get install -y build-essential musl-tools flex bison bc libelf-dev \
 rustup show active-toolchain
 rustup component add rust-docs
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.1.0
+  ./scripts/build/release.sh --tag v0.1.1
 ```
 
 Для отдельной быстрой проверки: `./scripts/dev/check.sh`.
@@ -86,7 +87,7 @@ cd appliance-rs-sources/appliance-rs
 mkdir -p build
 cp ../upstream/* build/
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.1.0
+  ./scripts/build/release.sh --tag v0.1.1
 ```
 
 Исходный commit и epoch берутся из SOURCE_COMMIT/SOURCE_DATE_EPOCH в source
@@ -109,12 +110,19 @@ archive. Generated configs находятся рядом в `generated-configs/`
 После успешного CI и приёмки на нужном commit:
 
 ```sh
-git tag -a v0.1.0 -m "appliance-rs 0.1.0"
-git push origin v0.1.0
+git tag -a v0.1.1 -m "appliance-rs 0.1.1"
+git push origin v0.1.1
 ```
 
-`release.yml` заново собирает и проверяет assets и **автоматически публикует
-GitHub Release**. Ручное нажатие Publish не требуется. Если для тега уже есть
+`release.yml` находит успешный push-run CI для **точного commit тега** в main
+этого репозитория и использует его готовые assets. Если CI ещё работает,
+workflow ждёт завершения вместо второй полной сборки. Артефакты PR, forks,
+других workflow или другого commit не используются. Если артефакт истёк,
+удалён или подходящего CI нет, выполняется одна полная release-сборка.
+Упавший CI останавливает релиз; запуск с ошибкой не обходится повторной сборкой.
+Затем проверяются SHA256SUMS, версия и commit в release.json, и workflow
+**автоматически публикует GitHub Release**. Ручное нажатие Publish не требуется.
+Если для тега уже есть
 неопубликованный draft, workflow обновляет его assets и описание и публикует его.
 Tag должен совпадать с версиями CLI/SDK/init/Cargo.lock. Workflow также можно
 повторно запустить через Actions → Release → Run workflow, выбрав tag.
@@ -122,31 +130,46 @@ Tag должен совпадать с версиями CLI/SDK/init/Cargo.lock.
 Опубликованные assets workflow не заменяет. Исправление опубликованной версии
 выпускается новым номером; SHA pin существующих проектов сохраняется.
 
+Можно отправить main и новый тег одним push. После обновления версий в Cargo
+и подготовки описания новой версии:
+
+```sh
+version=$(python3 tools/check-version.py)
+git tag -a "v$version" -m "appliance-rs $version"
+git push --atomic origin main "v$version"
+```
+
+CI соберёт commit один раз; Release дождётся этого CI и опубликует его пакет.
+При отдельном push тега после успешного CI релиз сразу переходит к скачиванию
+готового пакета. Уже опубликованный `v0.1.0` не перемещать и не пересобирать;
+для следующего релиза поднять версию. Срок хранения CI artifacts — семь дней.
+
 После публикации стандартный CLI получает backend по адресу:
-`https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.0/backend.tar.gz`.
+`https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.1/backend.tar.gz`.
 До публикации установить backend из CI artifacts вручную. Артефакты Actions
 остаются промежуточным хранилищем между build и publish; пользователям доступны
 отдельные файлы в Releases. История предыдущей локальной проверки находится в
-validation-2026-12-27.md; актуальная подготовка — validation-0.1.0.md.
+validation-2026-12-27.md; подготовка 0.1.0 — validation-0.1.0.md,
+текущая проверка — validation-0.1.1.md.
 
 ## Исправление неопубликованного кандидата
 
 Если при ручной приёмке обнаружена ошибка, включить исправление в новый commit
 и отправить main. Перед заменой тега убедиться на странице Releases, что
-`v0.1.0` всё ещё **Draft** и никогда не публиковался. Опубликованную версию
+`v0.1.1` всё ещё **Draft** и никогда не публиковался. Опубликованную версию
 не менять: для неё нужен следующий номер версии.
 
 Из чистой рабочей копии с исправлением, уже отправленным в main:
 
 ```sh
-previous_tag=$(git rev-parse refs/tags/v0.1.0)
-git tag -fa v0.1.0 -m "appliance-rs 0.1.0"
-git push --force-with-lease="refs/tags/v0.1.0:$previous_tag" origin refs/tags/v0.1.0
+previous_tag=$(git rev-parse refs/tags/v0.1.1)
+git tag -fa v0.1.1 -m "appliance-rs 0.1.1"
+git push --force-with-lease="refs/tags/v0.1.1:$previous_tag" origin refs/tags/v0.1.1
 ```
 
 Lease предотвращает перезапись тега, если на сервере он уже изменился.
 Сначала проверить исправленный кандидат из успешного CI run для нового commit.
-После отправки тега Release workflow заново соберёт пакеты, обновит assets и
+После отправки тега Release workflow возьмёт проверенные пакеты CI, обновит assets и
 описание draft и автоматически опубликует релиз. Не публиковать черновик вручную
 во время сборки.
 У старого тестового проекта SHA pin остаётся прежним: для проверки исправленного

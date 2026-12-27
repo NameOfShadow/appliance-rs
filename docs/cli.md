@@ -16,8 +16,8 @@ appliance run --provider virtualbox
 checkout по-прежнему доступно через `./appliance build iso`, `vm create` и т. п.
 
 CLI использует версионируемый backend в пользовательском кэше. По умолчанию
-он получает backend из GitHub Releases NameOfShadow/appliance-rs. До публикации
-release установить локальный архив либо задать APPLIANCE_BACKEND для checkout.
+он получает backend из GitHub Releases NameOfShadow/appliance-rs. Для offline-работы
+установить локальный архив; APPLIANCE_BACKEND выбирает checkout для разработки.
 Новые проекты фиксируют SHA-256 и подключают SDK через
 генерируемую .appliance/sdk. Подробности и локальная установка пакетов:
 [backend-cache.md](backend-cache.md).
@@ -49,7 +49,7 @@ appliance new my-firewall ../my-firewall --template firewall
 ```toml
 format = 1
 name = "my-app"
-platform = "0.1.0"
+platform = "0.1.1"
 backend = "/path/to/appliance-rs"
 builder = "build-spec"
 binaries = "appliance-hello,worker"

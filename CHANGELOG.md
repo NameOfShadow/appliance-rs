@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+- Refresh project Cargo outputs after relocation so cached builders use the
+  current project path; preserve ISO images and persistent VM data.
+- Add a standalone CLI check with automatic registry downloads and an isolated
+  cache, plus offline project relocation and rebuild validation.
+- Reuse successful main-branch CI packages for the exact release-tag commit;
+  wait for an in-progress CI run instead of repeating the full build.
+- Check the packaged version and source commit before publishing a release.
+
 ## 0.1.0
 
 First public release candidate of the Linux x86_64 virtual appliance platform.

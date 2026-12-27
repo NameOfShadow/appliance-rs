@@ -1,13 +1,13 @@
 # Локальная платформа и её кэш
 
-Версия платформы — 0.1.0. В CLI задан GitHub Releases registry репозитория
-NameOfShadow/appliance-rs. Публикация из этой рабочей копии не выполнялась;
-до публикации draft использовать локальный архив. Процесс: [releasing.md](releasing.md).
+Версия платформы в исходниках — 0.1.1. В CLI задан GitHub Releases registry репозитория
+NameOfShadow/appliance-rs. CLI и backend доступны в
+[GitHub Releases](https://github.com/NameOfShadow/appliance-rs/releases).
+Процесс выпуска: [releasing.md](releasing.md).
 
 ## Обычный сценарий
 
 ```sh
-cargo install --path crates/appliance-cli --force
 appliance new my-app
 cd my-app
 appliance build
@@ -15,8 +15,9 @@ appliance run
 ```
 
 При первом `new` CLI получает опубликованный backend и устанавливает его в кэш.
-До публикации установить локальный архив командой `backend install` либо
-использовать APPLIANCE_BACKEND для разработки из checkout. Следующие проекты
+Установка CLI описана в [README](../README.md#installation). Для offline-установки
+использовать `backend install`, для разработки из checkout — APPLIANCE_BACKEND.
+Следующие проекты
 используют готовый кэш. Сам исполняемый файл CLI не содержит ядро или BusyBox.
 
 `APPLIANCE_BACKEND=/path/to/checkout` — явный режим разработки: проект использует
@@ -41,7 +42,7 @@ CLI создаёт `.appliance/sdk` как ссылку на SDK выбранн�
 игнорируется Git. В `appliance.toml` зафиксированы версия и digest пакета:
 
 ```toml
-backend = "cache:0.1.0"
+backend = "cache:0.1.1"
 backend-sha256 = "<64 hex characters>"
 ```
 
@@ -56,6 +57,40 @@ appliance prepare
 registry с этой версией. Абсолютный путь автора проекта в Cargo.toml не хранится.
 Старые проекты с локальным `backend = "/path"` продолжают поддерживаться;
 CLI не переписывает их зависимости автоматически.
+
+После переноса уже собранного проекта CLI обновляет Cargo outputs, чтобы builder
+не использовал старый `CARGO_MANIFEST_DIR`. Для этого путь проекта сохраняется
+в `target/.appliance-project-root`. ISO и data disk в `.appliance/` сохраняются.
+В выпущенном CLI 0.1.0 это обновление ещё не автоматическое: после переноса
+старого проекта выполнить `cargo clean --target-dir target` перед сборкой.
+
+## Проверка самостоятельного CLI
+
+После публикации 0.1.1 проверить установленный пакет можно так:
+
+```sh
+./scripts/dev/check-standalone.sh 0.1.1
+```
+
+После публикации backend 0.1.1 проверить собранный CLI можно так:
+
+```sh
+cargo build --locked --release -p appliance-cli --target x86_64-unknown-linux-musl
+./scripts/dev/check-standalone.sh 0.1.1 build/cargo/x86_64-unknown-linux-musl/release/appliance
+```
+
+Скрипт работает в отдельной временной папке, очищает переменные режима разработки
+и использует новый пустой кэш. В обычном режиме скачивает CLI с Releases и
+проверяет checksum, затем CLI сам получает backend из встроенного registry.
+Проверяются SHA pin, SDK link, сборка ISO, восстановление SDK после переноса
+проекта и повторная сборка с недоступным registry. На CLI 0.1.0 последний шаг
+может выявить описанную выше ошибку с закэшированным builder; исправленный CLI
+пересобирает его автоматически. В конце выводятся пути проекта, лога и команда
+установки проверенного binary под именем `appliance`. VM не запускается.
+
+Для сборки нужны Rust/musl target и host image tools; `doctor` показывает
+зависимости. Backend содержит готовые ядра и BusyBox; checkout платформы для
+работы установленного CLI не требуется.
 
 ## Локальный пакет
 
@@ -87,8 +122,8 @@ symlinks, hardlinks, devices, sparse files и повторные пути. Го�
 Поддерживается layout registry:
 
 ```text
-<base>/0.1.0/backend.tar.gz
-<base>/0.1.0/backend.sha256
+<base>/0.1.1/backend.tar.gz
+<base>/0.1.1/backend.sha256
 ```
 
 Для локального каталога: `APPLIANCE_REGISTRY=/path/to/releases`.

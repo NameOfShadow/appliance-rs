@@ -93,8 +93,10 @@ Documentation-only edits need link and command review, not a full kernel build.
   not imply secure boot or a trusted publisher registry.
 - Preserve third-party license notices and source archive requirements;
   original project code is MIT, while Linux and BusyBox retain their licenses.
-- GitHub CI builds and tests packages. Pushing a version tag starts a full
-  build and automatically publishes the validated assets to GitHub Releases.
+- GitHub CI builds and tests packages. A version tag reuses a successful
+  main-branch CI artifact for the exact commit, waiting for a running CI job.
+  If no suitable artifact exists, the release workflow builds it. Publication
+  checks the manifest version/commit and automatically uploads to Releases.
   Complete the acceptance checks in `docs/releasing.md` before pushing the
   tag, including real VirtualBox shutdown and persistence for VM changes.
 - Do not publish, push tags or overwrite release assets unless requested.

@@ -84,6 +84,15 @@ env -u APPLIANCE_BACKEND APPLIANCE_CACHE_DIR="$WORK/cache" \
   cd "$WORK/release-check"
   env -u APPLIANCE_BACKEND APPLIANCE_CACHE_DIR="$WORK/cache" "$CLI" build
 )
+# A built project must survive relocation without stale embedded source paths.
+mv "$WORK/release-check" "$WORK/release-check-moved"
+test -L "$WORK/release-check-moved/.appliance/sdk"
+rm "$WORK/release-check-moved/.appliance/sdk"
+(
+  cd "$WORK/release-check-moved"
+  env -u APPLIANCE_BACKEND APPLIANCE_REGISTRY=https://offline.invalid \
+    CARGO_NET_OFFLINE=true APPLIANCE_CACHE_DIR="$WORK/cache" "$CLI" build
+)
 # Runtime workload uses the exported archive too, never the source backend.
 cp -R examples/runtime-check "$WORK/runtime-check"
 rm -rf "$WORK/runtime-check/.appliance" "$WORK/runtime-check/target"

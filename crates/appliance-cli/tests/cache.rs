@@ -4,6 +4,7 @@ use std::{
     process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
 };
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Folder(PathBuf);
 impl Folder {
@@ -75,7 +76,7 @@ fn fixture(root: &Path) -> PathBuf {
             "fn main() {}\n",
         ),
     ] {
-        fs::write(source.join(name), text).unwrap();
+        fs::write(source.join(name), text.replace("0.1.0", VERSION)).unwrap();
     }
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(
@@ -94,14 +95,80 @@ fn package(root: &Path, source: &Path, output: &Path) {
         .unwrap());
 }
 #[test]
+fn default_https_registry_downloads_without_checkout_and_reuses_cache_offline() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Folder::new();
+    let source = fixture(&root.0);
+    let archive = root.0.join("backend.tar.gz");
+    package(&root.0, &source, &archive);
+    let hash = fs::read_to_string(root.0.join("backend.sha256")).unwrap();
+    fs::remove_dir_all(&source).unwrap();
+    let bin = root.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let curl = bin.join("curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/sh
+for argument do url=$argument; done
+printf '%s\n' "$url" >> "$FAKE_DOWNLOAD_LOG"
+test ! -f "$FAKE_ARCHIVES/offline" || exit 7
+case "$url" in
+ "$FAKE_REGISTRY/backend.sha256") cat "$FAKE_ARCHIVES/backend.sha256" ;;
+ "$FAKE_REGISTRY/backend.tar.gz") cat "$FAKE_ARCHIVES/backend.tar.gz" ;;
+ *) echo 'Unexpected download URL' >&2; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let registry = include_str!("../src/default-registry.txt")
+        .trim()
+        .replace("{version}", env!("CARGO_PKG_VERSION"));
+    let log = root.0.join("downloads.log");
+    let cache = root.0.join("consumer-cache");
+    let call = |cwd: &Path, args: &[&str]| {
+        command(cwd, &cache)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("FAKE_REGISTRY", &registry)
+            .env("FAKE_ARCHIVES", &root.0)
+            .env("FAKE_DOWNLOAD_LOG", &log)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    ok(call(&root.0, &["new", "standalone"]));
+    let expected_downloads = format!("{registry}/backend.sha256\n{registry}/backend.tar.gz\n");
+    assert_eq!(fs::read_to_string(&log).unwrap(), expected_downloads);
+    let moved = root.0.join("portable-project");
+    fs::rename(root.0.join("standalone"), &moved).unwrap();
+    fs::remove_file(moved.join(".appliance/sdk")).unwrap();
+    fs::write(root.0.join("offline"), "").unwrap();
+    ok(call(&moved, &["prepare"]));
+    ok(call(&root.0, &["new", "another-project"]));
+    assert_eq!(fs::read_to_string(&log).unwrap(), expected_downloads);
+    let manifest = fs::read_to_string(moved.join("appliance.toml")).unwrap();
+    assert!(manifest.contains(&format!("backend = \"cache:{VERSION}\"")));
+    assert!(manifest.contains(hash.trim()));
+    assert!(
+        moved
+            .join(".appliance/sdk")
+            .canonicalize()
+            .unwrap()
+            .starts_with(cache.canonicalize().unwrap())
+    );
+}
+#[test]
 fn registry_projects_are_pinned_portable_and_restore_their_sdk() {
     let root = Folder::new();
     let source = fixture(&root.0);
     let registry = root.0.join("registry");
-    fs::create_dir_all(registry.join("0.1.0")).unwrap();
-    let archive = registry.join("0.1.0/backend.tar.gz");
+    fs::create_dir_all(registry.join(VERSION)).unwrap();
+    let archive = registry.join(VERSION).join("backend.tar.gz");
     package(&root.0, &source, &archive);
-    let hash = fs::read_to_string(registry.join("0.1.0/backend.sha256")).unwrap();
+    let hash = fs::read_to_string(registry.join(VERSION).join("backend.sha256")).unwrap();
     let cache = root.0.join("consumer-cache");
     ok(command(&root.0, &cache)
         .env("APPLIANCE_REGISTRY", &registry)
@@ -110,7 +177,7 @@ fn registry_projects_are_pinned_portable_and_restore_their_sdk() {
         .unwrap());
     let project = root.0.join("sample");
     let manifest = fs::read_to_string(project.join("appliance.toml")).unwrap();
-    assert!(manifest.contains("backend = \"cache:0.1.0\""));
+    assert!(manifest.contains(&format!("backend = \"cache:{VERSION}\"")));
     assert!(manifest.contains(hash.trim()));
     assert!(!manifest.contains(source.to_str().unwrap()));
     assert!(
@@ -141,7 +208,11 @@ fn registry_projects_are_pinned_portable_and_restore_their_sdk() {
         fs::read_to_string(moved.join("appliance.toml")).unwrap()
     );
     fs::remove_dir_all(&cache).unwrap();
-    fs::write(registry.join("0.1.0/backend.sha256"), "0".repeat(64)).unwrap();
+    fs::write(
+        registry.join(VERSION).join("backend.sha256"),
+        "0".repeat(64),
+    )
+    .unwrap();
     let failed = command(&moved, &cache)
         .env("APPLIANCE_REGISTRY", &registry)
         .arg("prepare")

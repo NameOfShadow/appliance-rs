@@ -1,4 +1,5 @@
 mod cache;
+mod project_target;
 
 use std::{
     collections::BTreeMap,
@@ -455,6 +456,7 @@ fn build(p: &Project, rebuild_kernel: bool) -> Result<()> {
     // Exclusive create prevents two builders from mutating the same rootfs.
     let lock = out.join("build.lock");
     let _guard = Lock::acquire(&lock)?;
+    project_target::prepare(&p.root)?;
     if let Ok(targets) = Command::new("rustup")
         .args(["target", "list", "--installed"])
         .output()

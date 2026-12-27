@@ -58,11 +58,11 @@ additional tools listed in the [build guide](docs/releasing.md).
 
 Download the Linux CLI archive and `SHA256SUMS` from
 [Releases](https://github.com/NameOfShadow/appliance-rs/releases).
-For version 0.1.0:
+For version 0.1.1:
 
 ```sh
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.0/appliance-x86_64-linux-musl.tar.gz
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.0/SHA256SUMS
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.1/appliance-x86_64-linux-musl.tar.gz
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.1/SHA256SUMS
 sha256sum --ignore-missing --check SHA256SUMS
 tar -xzf appliance-x86_64-linux-musl.tar.gz
 install -Dm755 appliance-x86_64-linux-musl "$HOME/.local/bin/appliance"
@@ -194,8 +194,11 @@ cd appliance-rs
 The check runs version validation, Rust formatting, tests, Clippy, Python tests
 and script syntax checks. CI also builds the release packages and boots a
 runtime workload in QEMU using the packaged backend.
-Pushing a version tag runs the release build and automatically publishes the
-validated packages to [GitHub Releases](https://github.com/NameOfShadow/appliance-rs/releases).
+Pushing a version tag reuses the successful main-branch CI packages for that
+exact commit and automatically publishes them to
+[GitHub Releases](https://github.com/NameOfShadow/appliance-rs/releases).
+If CI is still running, publication waits for it. A full release build is used
+when no reusable CI package is available.
 
 | Path | Purpose |
 | --- | --- |

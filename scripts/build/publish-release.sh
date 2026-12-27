@@ -11,6 +11,15 @@ if [[ ! -f "$NOTES" ]]; then
   exit 1
 fi
 (cd "$ASSETS" && sha256sum --check SHA256SUMS)
+python3 - "$ASSETS/release.json" "$TAG" "$(git rev-parse HEAD)" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text())
+if manifest.get("version") != sys.argv[2][1:] or manifest.get("commit") != sys.argv[3]:
+    raise SystemExit("Release manifest does not match the tag version and checked-out commit")
+PY
 
 if IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
   if [[ "$IS_DRAFT" != true ]]; then

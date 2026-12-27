@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+TAG = "v" + VERSION
 
 
 class ReleaseSources(unittest.TestCase):
@@ -127,12 +129,15 @@ class ReleaseSources(unittest.TestCase):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
-        (self.root / "docs/release-0.1.0.md").write_text("Release notes\n")
+        (self.root / f"docs/release-{VERSION}.md").write_text("Release notes\n")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Release Test",
+                        "-c", "user.email=release@example.invalid", "commit", "-qm", "fixture"], check=True)
+        commit = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
         assets = self.root / "assets"
         assets.mkdir()
         content = b"validated backend\n"
-        (assets / "SHA256SUMS").write_text(
-            hashlib.sha256(content).hexdigest() + "  backend.tar.gz\n")
         binaries = self.root / "bin"
         binaries.mkdir()
         gh = binaries / "gh"
@@ -154,26 +159,33 @@ esac
         gh.chmod(0o755)
         log = self.root / "gh.log"
         for mode, success in [("missing", True), ("draft", True), ("published", False),
-                              ("corrupt", False), ("upload-error", False)]:
+                              ("corrupt", False), ("mismatch", False), ("wrong-version", False),
+                              ("upload-error", False)]:
             with self.subTest(mode=mode):
+                manifest = json.dumps({"commit": "0" * 40 if mode == "mismatch" else commit,
+                                       "version": "999.0.0" if mode == "wrong-version" else VERSION}).encode()
+                (assets / "release.json").write_bytes(manifest)
+                (assets / "SHA256SUMS").write_text(
+                    hashlib.sha256(content).hexdigest() + "  backend.tar.gz\n" +
+                    hashlib.sha256(manifest).hexdigest() + "  release.json\n")
                 (assets / "backend.tar.gz").write_bytes(b"corrupt" if mode == "corrupt" else content)
                 log.write_text("")
                 env = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ["PATH"],
                            FAKE_GH_LOG=str(log), FAKE_GH_MODE=mode)
-                result = subprocess.run(["bash", str(script), "v0.1.0", str(assets)],
+                result = subprocess.run(["bash", str(script), TAG, str(assets)],
                                         env=env, capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode == 0, success, result.stderr)
                 calls = log.read_text().splitlines()
                 if mode == "missing":
                     self.assertEqual(len(calls), 2)
-                    self.assertTrue(calls[1].startswith("release create v0.1.0 "))
+                    self.assertTrue(calls[1].startswith(f"release create {TAG} "))
                     self.assertIn("--verify-tag", calls[1])
                     self.assertNotIn("--draft", calls[1])
                 elif mode == "draft":
                     self.assertEqual(len(calls), 3)
-                    self.assertTrue(calls[1].startswith("release upload v0.1.0 "))
-                    self.assertTrue(calls[2].startswith("release edit v0.1.0 --draft=false "))
-                elif mode == "corrupt":
+                    self.assertTrue(calls[1].startswith(f"release upload {TAG} "))
+                    self.assertTrue(calls[2].startswith(f"release edit {TAG} --draft=false "))
+                elif mode in {"corrupt", "mismatch", "wrong-version"}:
                     self.assertEqual(calls, [])
                 elif mode == "published":
                     self.assertEqual(len(calls), 1)

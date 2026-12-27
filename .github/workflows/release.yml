@@ -7,27 +7,66 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build:
+  prepare:
     if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    outputs:
+      run-id: ${{ steps.select.outputs.run-id }}
+      artifact-id: ${{ steps.select.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate tag and select existing CI assets
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 tools/check-version.py --tag "$RELEASE_TAG"
+          python3 tools/select-ci-artifact.py --commit "$(git rev-parse HEAD)"
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.run-id == ''
     uses: ./.github/workflows/build.yml
     with:
       release-tag: ${{ github.ref_name }}
   publish:
-    needs: build
+    needs: [prepare, build]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
+      - name: Download assets from successful CI
+        if: needs.prepare.outputs.run-id != ''
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          merge-multiple: true
+          path: assets
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.prepare.outputs.run-id }}
+      - name: Download assets from release build
+        if: needs.prepare.outputs.run-id == ''
+        uses: actions/download-artifact@v8.0.2
         with:
           name: appliance-rs-linux-x86_64
           path: assets
