@@ -58,10 +58,10 @@ additional tools listed in the [build guide](docs/releasing.md).
 
 ### Cargo
 
-Install the CLI with ISO and OVA export from crates.io:
+Install the CLI from the release tag:
 
 ```sh
-cargo install appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli
 ```
 
 This installs the `appliance` command in Cargo's bin directory, normally
@@ -76,11 +76,11 @@ For instructions on publishing the CLI, see the
 
 Download the Linux CLI archive and `SHA256SUMS` from
 [Releases](https://github.com/NameOfShadow/appliance-rs/releases).
-For version 0.1.1:
+For version 0.2.0:
 
 ```sh
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.1/appliance-x86_64-linux-musl.tar.gz
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.1/SHA256SUMS
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.0/appliance-x86_64-linux-musl.tar.gz
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.0/SHA256SUMS
 sha256sum --ignore-missing --check SHA256SUMS
 tar -xzf appliance-x86_64-linux-musl.tar.gz
 install -Dm755 appliance-x86_64-linux-musl "$HOME/.local/bin/appliance"
@@ -146,7 +146,7 @@ Recreation preserves the data disk. `stop` requests an ACPI shutdown and falls
 back to a forced power-off if the guest does not respond before the timeout.
 For QEMU, run `poweroff` in the guest; host `stop` and `remove` manage VirtualBox.
 
-## Export images with the crates.io CLI
+## Export ISO and OVA images
 
 Run these commands in your project after rebuilding any changed sources.
 
@@ -161,7 +161,6 @@ the last build. OVA export additionally requires VBoxManage (tested with
 VirtualBox 7.2), mke2fs or Nix, and the project backend. It packages the
 bootable ISO and a fresh 1 GiB ext4 disk using a temporary powered-off VM
 with your CPU, memory and network settings. Existing VM data stays private.
-The original GitHub v0.1.1 binary predates these export commands.
 
 ## Your appliance project
 
@@ -196,9 +195,9 @@ Implement forwarding, firewall rules and application services in your project.
 See the [CLI reference](docs/cli.md) and
 [SDK example](examples/user-appliance/src/bin/build-spec.rs) for details.
 
-## Version 0.1 scope
+## Version 0.2 scope
 
-appliance-rs 0.1 is an early development platform. The guest console runs as
+appliance-rs 0.2 is an early development platform. The guest console runs as
 root; application authentication and access control belong to the appliance
 author. Read the [security model](SECURITY.md) before deploying an image.
 

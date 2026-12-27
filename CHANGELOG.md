@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
-- Export bootable ISO and VirtualBox OVA files from the crates.io CLI.
+- Export bootable ISO and VirtualBox OVA files from the CLI.
 - Prepare the standalone appliance-cli crate for crates.io with a focused
   README, MIT license and explicit package contents.
 - Verify cargo package and installation from the unpacked crate in release CI.

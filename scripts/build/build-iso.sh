@@ -94,5 +94,6 @@ menuentry "Appliance OS" {
     initrd /boot/initramfs.cpio.gz
 }
 EOF
-grub-mkrescue -o "dist/appliance-os-0.1.0.iso" "$ISO"
-echo "Built $PWD/dist/appliance-os-0.1.0.iso"
+VERSION=$(python3 tools/check-version.py)
+grub-mkrescue -o "dist/appliance-os-$VERSION.iso" "$ISO"
+echo "Built $PWD/dist/appliance-os-$VERSION.iso"

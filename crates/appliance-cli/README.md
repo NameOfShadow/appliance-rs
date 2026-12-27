@@ -14,7 +14,7 @@ The crate is named `appliance-cli`; the installed executable is `appliance`.
 You can also install a released GitHub tag directly:
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.1.1 --locked appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli
 ```
 
 ## Create an appliance
@@ -36,7 +36,7 @@ Edit `src/bin/build-spec.rs` to define application files, commands, services,
 network interfaces and persistent storage. Build outputs live in `.appliance/`
 and `target/` inside the application project.
 
-## Export images with the crates.io CLI
+## Export ISO and OVA images
 
 Run these commands in your project after rebuilding any changed sources.
 
@@ -51,7 +51,6 @@ the last build. OVA export additionally requires VBoxManage (tested with
 VirtualBox 7.2), mke2fs or Nix, and the project backend. It packages the
 bootable ISO and a fresh 1 GiB ext4 disk using a temporary powered-off VM
 with your CPU, memory and network settings. Existing VM data stays private.
-The original GitHub v0.1.1 binary predates these export commands.
 
 ## Host requirements
 

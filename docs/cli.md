@@ -3,7 +3,7 @@
 Установка без ручного клонирования репозитория:
 
 ```sh
-cargo install appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli
 appliance new my-app
 cd my-app
 appliance build
@@ -63,7 +63,7 @@ appliance new my-firewall ../my-firewall --template firewall
 ```toml
 format = 1
 name = "my-app"
-platform = "0.1.1"
+platform = "0.2.0"
 backend = "/path/to/appliance-rs"
 builder = "build-spec"
 binaries = "appliance-hello,worker"

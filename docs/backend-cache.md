@@ -1,6 +1,6 @@
 # Локальная платформа и её кэш
 
-Версия платформы в исходниках — 0.1.1. В CLI задан GitHub Releases registry репозитория
+Версия платформы в исходниках — 0.2.0. В CLI задан GitHub Releases registry репозитория
 NameOfShadow/appliance-rs. CLI и backend доступны в
 [GitHub Releases](https://github.com/NameOfShadow/appliance-rs/releases).
 Процесс выпуска: [releasing.md](releasing.md).
@@ -42,7 +42,7 @@ CLI создаёт `.appliance/sdk` как ссылку на SDK выбранн�
 игнорируется Git. В `appliance.toml` зафиксированы версия и digest пакета:
 
 ```toml
-backend = "cache:0.1.1"
+backend = "cache:0.2.0"
 backend-sha256 = "<64 hex characters>"
 ```
 
@@ -66,17 +66,17 @@ CLI не переписывает их зависимости автоматич
 
 ## Проверка самостоятельного CLI
 
-После публикации 0.1.1 проверить установленный пакет можно так:
+После публикации 0.2.0 проверить установленный пакет можно так:
 
 ```sh
-./scripts/dev/check-standalone.sh 0.1.1
+./scripts/dev/check-standalone.sh 0.2.0
 ```
 
-После публикации backend 0.1.1 проверить собранный CLI можно так:
+После публикации backend 0.2.0 проверить собранный CLI можно так:
 
 ```sh
 cargo build --locked --release -p appliance-cli --target x86_64-unknown-linux-musl
-./scripts/dev/check-standalone.sh 0.1.1 build/cargo/x86_64-unknown-linux-musl/release/appliance
+./scripts/dev/check-standalone.sh 0.2.0 build/cargo/x86_64-unknown-linux-musl/release/appliance
 ```
 
 Скрипт работает в отдельной временной папке, очищает переменные режима разработки
@@ -122,8 +122,8 @@ symlinks, hardlinks, devices, sparse files и повторные пути. Го�
 Поддерживается layout registry:
 
 ```text
-<base>/0.1.1/backend.tar.gz
-<base>/0.1.1/backend.sha256
+<base>/0.2.0/backend.tar.gz
+<base>/0.2.0/backend.sha256
 ```
 
 Для локального каталога: `APPLIANCE_REGISTRY=/path/to/releases`.

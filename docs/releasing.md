@@ -1,4 +1,4 @@
-# GitHub и выпуск 0.1.1
+# GitHub и выпуск 0.2.0
 
 Целевой репозиторий: `https://github.com/NameOfShadow/appliance-rs`.
 Подготовка файлов не создаёт репозиторий на GitHub и не публикует релиз.
@@ -51,7 +51,7 @@ Push в main и pull request запускают `.github/workflows/ci.yml`, ко
 
 Сборка использует JOBS=2 и ограничение памяти из kernel script; полный проход
 может занять значительное время. CI не использует пользовательский data.vdi.
-Старый локальный output `dist/releases/0.1.1` нужно переместить перед повторной
+Старый локальный output `dist/releases/0.2.0` нужно переместить перед повторной
 сборкой: скрипт отказывается перезаписывать результаты.
 Сборка из Git требует чистый закоммиченный checkout, чтобы commit в release.json
 точно соответствовал исходникам. Изменённые upstream source files в build/
@@ -69,7 +69,7 @@ sudo apt-get install -y build-essential musl-tools flex bison bc libelf-dev \
 rustup show active-toolchain
 rustup component add rust-docs
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.1.1
+  ./scripts/build/release.sh --tag v0.2.0
 ```
 
 Для отдельной быстрой проверки: `./scripts/dev/check.sh`.
@@ -87,7 +87,7 @@ cd appliance-rs-sources/appliance-rs
 mkdir -p build
 cp ../upstream/* build/
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.1.1
+  ./scripts/build/release.sh --tag v0.2.0
 ```
 
 Исходный commit и epoch берутся из SOURCE_COMMIT/SOURCE_DATE_EPOCH в source
@@ -110,8 +110,8 @@ archive. Generated configs находятся рядом в `generated-configs/`
 После успешного CI и приёмки на нужном commit:
 
 ```sh
-git tag -a v0.1.1 -m "appliance-rs 0.1.1"
-git push origin v0.1.1
+git tag -a v0.2.0 -m "appliance-rs 0.2.0"
+git push origin v0.2.0
 ```
 
 `release.yml` находит успешный push-run CI для **точного commit тега** в main
@@ -145,26 +145,26 @@ CI соберёт commit один раз; Release дождётся этого CI
 для следующего релиза поднять версию. Срок хранения CI artifacts — семь дней.
 
 После публикации стандартный CLI получает backend по адресу:
-`https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.1/backend.tar.gz`.
+`https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.0/backend.tar.gz`.
 До публикации установить backend из CI artifacts вручную. Артефакты Actions
 остаются промежуточным хранилищем между build и publish; пользователям доступны
 отдельные файлы в Releases. История предыдущей локальной проверки находится в
 validation-2026-12-27.md; подготовка 0.1.0 — validation-0.1.0.md,
-текущая проверка — validation-0.1.1.md.
+проверка 0.1.1 — validation-0.1.1.md. Для 0.2.0 см. release-0.2.0.md.
 
 ## Исправление неопубликованного кандидата
 
 Если при ручной приёмке обнаружена ошибка, включить исправление в новый commit
 и отправить main. Перед заменой тега убедиться на странице Releases, что
-`v0.1.1` всё ещё **Draft** и никогда не публиковался. Опубликованную версию
+`v0.2.0` всё ещё **Draft** и никогда не публиковался. Опубликованную версию
 не менять: для неё нужен следующий номер версии.
 
 Из чистой рабочей копии с исправлением, уже отправленным в main:
 
 ```sh
-previous_tag=$(git rev-parse refs/tags/v0.1.1)
-git tag -fa v0.1.1 -m "appliance-rs 0.1.1"
-git push --force-with-lease="refs/tags/v0.1.1:$previous_tag" origin refs/tags/v0.1.1
+previous_tag=$(git rev-parse refs/tags/v0.2.0)
+git tag -fa v0.2.0 -m "appliance-rs 0.2.0"
+git push --force-with-lease="refs/tags/v0.2.0:$previous_tag" origin refs/tags/v0.2.0
 ```
 
 Lease предотвращает перезапись тега, если на сервере он уже изменился.

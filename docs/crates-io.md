@@ -20,7 +20,7 @@ appliance run --provider virtualbox
 Установка из уже опубликованного GitHub tag доступна независимо от crates.io:
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.1.1 --locked appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli
 ```
 
 Пользователь не задаёт APPLIANCE_BACKEND и не устанавливает backend вручную.
@@ -71,7 +71,7 @@ GitHub Release и git push сами по себе не публикуют пак
 После успешной публикации проверить установку по имени из новой папки:
 
 ```sh
-cargo install appliance-cli --version 0.1.1 --locked
+cargo install appliance-cli --version 0.2.0 --locked
 appliance --version
 ```
 

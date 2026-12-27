@@ -11,7 +11,7 @@ NETWORK_MODE="nat"
 BRIDGE_IF=""
 START_VM=true
 FORCE_REBUILD_ISO=false
-ISO="${APPLIANCE_VM_ISO:-$PWD/dist/appliance-os-0.1.0.iso}"
+ISO="${APPLIANCE_VM_ISO:-$PWD/dist/appliance-os-$(python3 tools/check-version.py).iso}"
 KERNEL="$PWD/dist/appliance-linux-7.3.11-bzImage"
 DATA_DISK="${APPLIANCE_VM_DATA:-$PWD/dist/appliance-data.vdi}"
 
