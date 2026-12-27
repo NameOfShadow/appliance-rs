@@ -95,7 +95,28 @@ if [[ "$(dirname "$VM_DIR")" != "$VM_BASE" ]]; then
 fi
 
 if [[ "$REGISTERED" == true ]]; then
-  VBoxManage unregistervm "$VM_NAME"
+  # A powered-off guest may still have a frontend session releasing its lock.
+  # Retry that specific failure; never remove files until unregister succeeds.
+  for ((attempt = 0; attempt < 50; attempt++)); do
+    if UNREGISTER_OUTPUT=$(VBoxManage unregistervm "$VM_NAME" 2>&1); then
+      break
+    fi
+    if [[ "$UNREGISTER_OUTPUT" != *VBOX_E_INVALID_OBJECT_STATE* ]] || ((attempt == 49)); then
+      printf '%s\n' "$UNREGISTER_OUTPUT" >&2
+      exit 1
+    fi
+    INFO=$(VBoxManage showvminfo "$VM_NAME" --machinereadable) || exit 1
+    VM_STATE=$(printf '%s\n' "$INFO" | sed -n 's/^VMState="\([^"]*\)"$/\1/p')
+    CURRENT_CFG=$(printf '%s\n' "$INFO" | sed -n 's/^CfgFile="\(.*\)"$/\1/p')
+    if [[ "$VM_STATE" != "poweroff" && "$VM_STATE" != "aborted" ]] || [[ "$CURRENT_CFG" != "$CFG_FILE" ]]; then
+      echo "VM '$VM_NAME' changed state or configuration; refusing to remove it" >&2
+      exit 1
+    fi
+    if ((attempt == 0)); then
+      echo "Waiting for VirtualBox to release VM '$VM_NAME'..."
+    fi
+    sleep 0.2
+  done
 fi
 rm -rf -- "$VM_DIR"
 echo "Removed VM '$VM_NAME'. The ISO and dist/appliance-data.vdi were kept."

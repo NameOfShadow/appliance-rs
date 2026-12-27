@@ -23,7 +23,7 @@ git push -u origin main
 и личный `demo/`. Публичные примеры находятся в `examples/`.
 
 В Settings → Actions включить Actions. Workflow использует встроенный
-`GITHUB_TOKEN`, отдельный PAT не требуется. Только job создания draft имеет
+`GITHUB_TOKEN`, отдельный PAT не требуется. Только job публикации релиза имеет
 `contents: write`; сборки и PR используют `contents: read`.
 В Settings → Code security включить private vulnerability reporting.
 Для main рекомендуется запретить force-push и требовать успешный CI.
@@ -96,22 +96,9 @@ archive. Generated configs находятся рядом в `generated-configs/`
 
 ## Выпуск
 
-После успешного CI на нужном commit:
+Перед отправкой тега проверить кандидат из CI artifacts:
 
-```sh
-git tag -a v0.1.0 -m "appliance-rs 0.1.0"
-git push origin v0.1.0
-```
-
-`release.yml` заново собирает и проверяет assets и создаёт **draft release**.
-Tag должен совпадать с версиями CLI/SDK/init/Cargo.lock. Workflow также можно
-повторно запустить через Actions → Release → Run workflow, выбрав tag.
-Опубликованные assets workflow не заменяет. Исправление опубликованной версии
-выпускается новым номером; SHA pin существующих проектов сохраняется.
-
-Перед Publish release:
-
-- Убедиться, что CI/Release прошли и SHA256SUMS проверяет все скачанные assets.
+- Убедиться, что CI прошёл и SHA256SUMS проверяет все скачанные assets.
 - Из скачанного CLI и backend создать, собрать и запустить отдельный проект
   в настоящем VirtualBox с новым именем VM и отдельным data disk.
 - Записать файл в `/data`, выполнить `appliance stop --timeout 20`, убедиться,
@@ -119,11 +106,51 @@ Tag должен совпадать с версиями CLI/SDK/init/Cargo.lock.
 - Проверить `appliance run --recreate`: данные должны сохраниться.
 - Проверить, что source archive и notices доступны рядом с бинарниками.
 
-После Publish стандартный CLI получает backend по адресу:
+После успешного CI и приёмки на нужном commit:
+
+```sh
+git tag -a v0.1.0 -m "appliance-rs 0.1.0"
+git push origin v0.1.0
+```
+
+`release.yml` заново собирает и проверяет assets и **автоматически публикует
+GitHub Release**. Ручное нажатие Publish не требуется. Если для тега уже есть
+неопубликованный draft, workflow обновляет его assets и описание и публикует его.
+Tag должен совпадать с версиями CLI/SDK/init/Cargo.lock. Workflow также можно
+повторно запустить через Actions → Release → Run workflow, выбрав tag.
+Описание берётся из `docs/release-VERSION.md`; подготовить этот файл до тега.
+Опубликованные assets workflow не заменяет. Исправление опубликованной версии
+выпускается новым номером; SHA pin существующих проектов сохраняется.
+
+После публикации стандартный CLI получает backend по адресу:
 `https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.0/backend.tar.gz`.
-До публикации draft недоступен анонимной загрузке: для проверки установить
-скачанный backend вручную. История предыдущей локальной проверки находится в
+До публикации установить backend из CI artifacts вручную. Артефакты Actions
+остаются промежуточным хранилищем между build и publish; пользователям доступны
+отдельные файлы в Releases. История предыдущей локальной проверки находится в
 validation-2026-12-27.md; актуальная подготовка — validation-0.1.0.md.
+
+## Исправление неопубликованного кандидата
+
+Если при ручной приёмке обнаружена ошибка, включить исправление в новый commit
+и отправить main. Перед заменой тега убедиться на странице Releases, что
+`v0.1.0` всё ещё **Draft** и никогда не публиковался. Опубликованную версию
+не менять: для неё нужен следующий номер версии.
+
+Из чистой рабочей копии с исправлением, уже отправленным в main:
+
+```sh
+previous_tag=$(git rev-parse refs/tags/v0.1.0)
+git tag -fa v0.1.0 -m "appliance-rs 0.1.0"
+git push --force-with-lease="refs/tags/v0.1.0:$previous_tag" origin refs/tags/v0.1.0
+```
+
+Lease предотвращает перезапись тега, если на сервере он уже изменился.
+Сначала проверить исправленный кандидат из успешного CI run для нового commit.
+После отправки тега Release workflow заново соберёт пакеты, обновит assets и
+описание draft и автоматически опубликует релиз. Не публиковать черновик вручную
+во время сборки.
+У старого тестового проекта SHA pin остаётся прежним: для проверки исправленного
+backend создать новый проект с отдельным cache и VM.
 
 ## Assets
 

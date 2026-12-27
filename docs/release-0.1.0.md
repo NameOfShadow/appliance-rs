@@ -4,6 +4,9 @@ Initial Linux x86_64 release for authors of virtual appliances. Includes a
 standalone CLI, Rust SDK, kernel profiles, service supervision, network and
 persistent storage configuration, and VirtualBox/QEMU workflows.
 
+VirtualBox recreation retries temporary session locks after shutdown. The
+persistent data disk is kept, and a failed unregister leaves VM files intact.
+
 Download `appliance-x86_64-linux-musl.tar.gz`, verify it against `SHA256SUMS`,
 extract it and install `appliance-x86_64-linux-musl` as `appliance` in your PATH.
 Keep LICENSE and THIRD_PARTY.md with redistributed copies.
@@ -27,5 +30,5 @@ validation log. No ISO is shipped: authors build their own appliance image.
 
 This is an early release: no automatic guest updates/data rollback, complete
 TOML support, AF_XDP packet engine or built-in NGFW application. QEMU TCG checks
-cover ACPI shutdown and persistence; also complete the VirtualBox acceptance
-check in docs/releasing.md before publishing this draft.
+cover ACPI shutdown and persistence. See docs/releasing.md for the complete
+release acceptance procedure and docs/validation-0.1.0.md for validation results.

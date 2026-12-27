@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -117,6 +118,69 @@ class ReleaseSources(unittest.TestCase):
             self.assertIn(prefix + "appliance-rs/licenses/generated/notice.txt", names)
             self.assertIn(prefix + "generated-configs/busybox.config", names)
             self.assertTrue(all(entry.mtime == 17 for entry in archive.getmembers()))
+
+    def test_release_publication_checks_assets_and_preserves_public_releases(self):
+        script = self.root / "scripts/build/publish-release.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/build/publish-release.sh", script)
+        for name in ["Cargo.toml", "Cargo.lock", "crates/appliance-cli/Cargo.toml", "crates/appliance-sdk/Cargo.toml"]:
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        (self.root / "docs/release-0.1.0.md").write_text("Release notes\n")
+        assets = self.root / "assets"
+        assets.mkdir()
+        content = b"validated backend\n"
+        (assets / "SHA256SUMS").write_text(
+            hashlib.sha256(content).hexdigest() + "  backend.tar.gz\n")
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        gh = binaries / "gh"
+        gh.write_text('''#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+case "$1 $2" in
+ "release view")
+  case "$FAKE_GH_MODE" in
+   missing) exit 1 ;;
+   published) printf 'false\\n' ;;
+   *) printf 'true\\n' ;;
+  esac
+  ;;
+ "release upload")
+  if [ "$FAKE_GH_MODE" = upload-error ]; then exit 1; fi
+  ;;
+esac
+''')
+        gh.chmod(0o755)
+        log = self.root / "gh.log"
+        for mode, success in [("missing", True), ("draft", True), ("published", False),
+                              ("corrupt", False), ("upload-error", False)]:
+            with self.subTest(mode=mode):
+                (assets / "backend.tar.gz").write_bytes(b"corrupt" if mode == "corrupt" else content)
+                log.write_text("")
+                env = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ["PATH"],
+                           FAKE_GH_LOG=str(log), FAKE_GH_MODE=mode)
+                result = subprocess.run(["bash", str(script), "v0.1.0", str(assets)],
+                                        env=env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                calls = log.read_text().splitlines()
+                if mode == "missing":
+                    self.assertEqual(len(calls), 2)
+                    self.assertTrue(calls[1].startswith("release create v0.1.0 "))
+                    self.assertIn("--verify-tag", calls[1])
+                    self.assertNotIn("--draft", calls[1])
+                elif mode == "draft":
+                    self.assertEqual(len(calls), 3)
+                    self.assertTrue(calls[1].startswith("release upload v0.1.0 "))
+                    self.assertTrue(calls[2].startswith("release edit v0.1.0 --draft=false "))
+                elif mode == "corrupt":
+                    self.assertEqual(calls, [])
+                elif mode == "published":
+                    self.assertEqual(len(calls), 1)
+                    self.assertIn("already published", result.stderr)
+                else:
+                    self.assertEqual(len(calls), 2)
+                    self.assertFalse(any(call.startswith("release edit ") for call in calls))
 
 
 if __name__ == "__main__":

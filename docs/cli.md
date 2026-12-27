@@ -90,6 +90,9 @@ adapters = "1"
 - `appliance build` собирает `.appliance/image.iso`, SHA-256 и снимок манифеста.
 - `appliance run` запускает VirtualBox; первый запуск создаёт VM и data disk.
 - `appliance run --recreate` пересоздаёт VM с сохранением data disk.
+  После выключения VirtualBox может ещё освобождать frontend session lock;
+  снятие регистрации повторяется до 10 секунд только при ошибке блокировки.
+  Другие ошибки прерывают пересоздание, файлы VM сохраняются.
 - `appliance run --provider qemu` загружает тот же ISO с NAT и отдельным raw data disk.
 - `appliance stop` посылает ACPI shutdown и ждёт до 10 секунд; при отсутствии ответа
   сообщает о переходе к принудительному power-off и проверяет итоговое состояние.

@@ -144,7 +144,21 @@ case "$1" in
   mkdir -p "$FAKE_VBOX_BASE/$3"
   touch "$FAKE_VBOX_BASE/.registered" "$FAKE_VBOX_BASE/$3/$3.vbox"
   ;;
- unregistervm) rm "$FAKE_VBOX_BASE/.registered" ;;
+ unregistervm)
+  if [ -f "$FAKE_VBOX_BASE/.unregister-error" ]; then
+   cat "$FAKE_VBOX_BASE/.unregister-error" >&2
+   exit 1
+  fi
+  if [ -f "$FAKE_VBOX_BASE/.lock-attempts" ]; then
+   attempts=$(cat "$FAKE_VBOX_BASE/.lock-attempts")
+   if [ "$attempts" -gt 0 ]; then
+    printf '%s' "$((attempts - 1))" > "$FAKE_VBOX_BASE/.lock-attempts"
+    echo 'VBoxManage: error: VBOX_E_INVALID_OBJECT_STATE (0x80bb0007)' >&2
+    exit 1
+   fi
+  fi
+  rm "$FAKE_VBOX_BASE/.registered"
+  ;;
 esac
 "#,
     )
@@ -164,20 +178,33 @@ esac
             .output()
             .unwrap()
     };
-    for _ in 0..2 {
+    for iteration in 0..2 {
+        if iteration == 1 {
+            fs::write(output.join("virtualbox/.lock-attempts"), "2").unwrap();
+        }
         let result = call();
         assert!(
             result.status.success(),
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+        if iteration == 1 {
+            assert!(String::from_utf8_lossy(&result.stdout).contains("Waiting for VirtualBox"));
+        }
     }
     assert_eq!(
         fs::read(output.join("data.vdi")).unwrap(),
         b"persistent data"
     );
-    let transcript = fs::read_to_string(log).unwrap();
+    let transcript = fs::read_to_string(&log).unwrap();
     assert!(transcript.contains("unregistervm firewall-test"));
+    assert_eq!(
+        transcript
+            .lines()
+            .filter(|line| *line == "unregistervm firewall-test")
+            .count(),
+        3
+    );
     assert!(transcript.contains("--nic2 intnet --intnet2 firewall-test-lan2"));
     assert_eq!(
         transcript
@@ -186,6 +213,35 @@ esac
             .count(),
         2
     );
+    // Unrelated errors must not be retried or remove the registered VM/files.
+    fs::write(
+        output.join("virtualbox/.unregister-error"),
+        "VBoxManage: error: E_ACCESSDENIED\n",
+    )
+    .unwrap();
+    fs::write(&log, "").unwrap();
+    let result = call();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("E_ACCESSDENIED"));
+    assert!(output.join("virtualbox/.registered").is_file());
+    assert!(
+        output
+            .join("virtualbox/firewall-test/firewall-test.vbox")
+            .is_file()
+    );
+    assert_eq!(
+        fs::read(output.join("data.vdi")).unwrap(),
+        b"persistent data"
+    );
+    let transcript = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        transcript
+            .lines()
+            .filter(|line| *line == "unregistervm firewall-test")
+            .count(),
+        1
+    );
+    assert!(!transcript.lines().any(|line| line.starts_with("createvm ")));
 }
 #[test]
 fn signed_releases_require_a_valid_signature() {

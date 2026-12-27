@@ -24,7 +24,7 @@ for packages, and `docs/releasing.md` for builds and release validation.
 - `config/`: kernel fragments, BusyBox configuration and guest defaults.
 - `scripts/build/`, `scripts/vm/`, `scripts/dev/`: build and VM workflows.
 - `tools/`: source fetching, packaging, version checks and QEMU validation.
-- `.github/workflows/`: shared build, CI and draft release workflows.
+- `.github/workflows/`: shared build, CI and release publication workflows.
 - `examples/user-appliance/`: application example.
 - `examples/runtime-check/`: runtime acceptance workload.
 
@@ -93,7 +93,8 @@ Documentation-only edits need link and command review, not a full kernel build.
   not imply secure boot or a trusted publisher registry.
 - Preserve third-party license notices and source archive requirements;
   original project code is MIT, while Linux and BusyBox retain their licenses.
-- GitHub CI builds and tests packages. A version tag starts the draft release
-  workflow. Publishing is a maintainer action after the acceptance checks in
-  `docs/releasing.md`, including real VirtualBox shutdown and persistence.
+- GitHub CI builds and tests packages. Pushing a version tag starts a full
+  build and automatically publishes the validated assets to GitHub Releases.
+  Complete the acceptance checks in `docs/releasing.md` before pushing the
+  tag, including real VirtualBox shutdown and persistence for VM changes.
 - Do not publish, push tags or overwrite release assets unless requested.

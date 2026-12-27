@@ -11,8 +11,11 @@ First public release candidate of the Linux x86_64 virtual appliance platform.
 - Service dependencies, readiness checks, restart policies, logs and local control.
 - Persistent ext4 data disks and explicit idempotent application migrations.
 - Graceful guest shutdown through the ACPI power button or in-guest poweroff.
+- VirtualBox recreation waits for a frontend lock to clear after shutdown,
+  preserving VM files on failure and keeping the persistent data disk.
 - Local ISO release/activation and optional OpenSSL signatures.
 - CI checks, source builds, packaged-backend smoke tests and QEMU integration.
+- Automatic GitHub Release publication after a successful version-tag build.
 
 Limits: Linux x86_64 hosts/guests only; subset TOML project parser; no guest
 A/B updates, automatic data rollback, AF_XDP engine or production NGFW product.

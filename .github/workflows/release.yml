@@ -18,7 +18,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       release-tag: ${{ github.ref_name }}
-  draft:
+  publish:
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -31,21 +31,9 @@ jobs:
         with:
           name: appliance-rs-linux-x86_64
           path: assets
-      - name: Verify assets and create a draft release
+      - name: Verify assets and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          python3 tools/check-version.py --tag "$RELEASE_TAG"
-          (cd assets && sha256sum --check SHA256SUMS)
-          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > is-draft; then
-            if [[ "$(cat is-draft)" != true ]]; then
-              echo 'Refusing to replace assets of an already published release' >&2
-              exit 1
-            fi
-            gh release upload "$RELEASE_TAG" assets/* --clobber
-          else
-            gh release create "$RELEASE_TAG" assets/* --verify-tag --draft \
-              --title "appliance-rs $RELEASE_TAG" --notes-file docs/release-0.1.0.md
-          fi
+        run: ./scripts/build/publish-release.sh "$RELEASE_TAG" assets

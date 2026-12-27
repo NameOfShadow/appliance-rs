@@ -194,6 +194,8 @@ cd appliance-rs
 The check runs version validation, Rust formatting, tests, Clippy, Python tests
 and script syntax checks. CI also builds the release packages and boots a
 runtime workload in QEMU using the packaged backend.
+Pushing a version tag runs the release build and automatically publishes the
+validated packages to [GitHub Releases](https://github.com/NameOfShadow/appliance-rs/releases).
 
 | Path | Purpose |
 | --- | --- |

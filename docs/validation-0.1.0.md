@@ -1,9 +1,37 @@
 # Подготовка appliance-rs 0.1.0: проверка
 
-Дата: 27 декабря 2026. Это отчёт о локальной подготовке; он не означает,
-что релиз опубликован или GitHub Actions уже выполнился.
+Дата: 27 декабря 2026. Отчёт включает локальные проверки и ручную приёмку
+неопубликованного кандидата. Публикация релиза не подтверждена.
 
-## Подтверждено
+## GitHub CI и VirtualBox
+
+- Commit `2904601` прошёл CI на Ubuntu и Release workflow для `v0.1.0`.
+  Release run `52087770172` завершился успешно за 18 минут 16 секунд,
+  включая сборку, QEMU-проверки, загрузку assets и создание draft.
+- Комплект `appliance-rs-linux-x86_64.zip` скачан из Release run;
+  SHA256SUMS проверил все файлы. Backend с SHA-256
+  `a1a237a68a104a54fb713679542b278852c6e88a1c1156bbb25f50fed9ef891c`
+  установлен в отдельный cache на хосте с Nix.
+- Новый проект `v010-check-1798365034` собрал ISO с SDK из пакета и готовым
+  minimal kernel. Настоящий VirtualBox загрузил VM, DHCP выдал IPv4.
+- `stop --timeout 20` завершил VM через ACPI без forced power-off.
+  Файл `/data/release-test.txt` сохранился после запуска и пересоздания VM;
+  после `--recreate` изменился UUID, содержимое файла осталось `test`.
+- Немедленный `stop && run --recreate` обнаружил временную блокировку VM
+  при `unregistervm` (`VBOX_E_INVALID_OBJECT_STATE`). Повторное пересоздание
+  после освобождения блокировки прошло успешно.
+- Исправление в исходниках повторяет снятие регистрации до 10 секунд только
+  для этой ошибки, проверяя состояние и путь конфигурации VM. Удаление файлов
+  происходит только после успешного unregister. Mock-тест воспроизводит два
+  отказа из-за блокировки перед успехом, а также проверяет сохранение файлов
+  и data disk при другой ошибке. Прошли 19 Rust tests, пять Python tests,
+  fmt, Clippy и проверки синтаксиса. Отдельная проверка публикации с mock `gh`
+  покрывает новый релиз, публикацию draft, отказ менять public release,
+  повреждённые assets и ошибку upload без последующей публикации.
+- Исправление блокировки ещё должно попасть в пересобранный release candidate;
+  немедленное пересоздание нужно повторить на новом скачанном пакете.
+
+## Локальная подготовка до GitHub CI
 
 - 19 Rust tests: cache integrity/portability, CLI/projects/VM orchestration,
   SDK/runtime formats, evdev event decoding и GitHub registry URL layout.
@@ -24,7 +52,8 @@
 - Все четыре профиля затем полностью собраны через GCC 15.2.0: minimal
   2,696,192 байта; network 2,769,920; firewall 2,855,936; storage 3,515,392.
   Для каждого прошли resolved Kconfig и checksum checks, включён INPUT_EVDEV,
-  kernel Rust отключён. Это локальный GCC из Nix store; Ubuntu CI ещё не выполнялся.
+  kernel Rust отключён. Это локальный GCC из Nix store; результаты Ubuntu CI
+  приведены отдельно выше.
 - На QEMU TCG проведены три загрузки runtime-check: службы/env/cwd/UID/GID,
   DHCP/loopback, readiness/termination timeout, однократная миграция и persistence.
   Во второй загрузке QMP system_powerdown дал KEY_POWER; PID 1 завершил службы,
@@ -48,10 +77,11 @@
 
 - Fresh upstream downloads здесь невозможны: shell network недоступен.
   Проверка fetch/pack выполнена на небольших offline fixtures; настоящий Linux
-  archive уже присутствовал локально. Полный release.sh из чистого Git checkout
-  и GitHub Actions необходимо выполнить после push.
+  archive уже присутствовал локально. Fresh downloads и release.sh из чистого
+  Git checkout затем прошли в GitHub Actions для commit `2904601`.
 - Реальный VirtualBox недоступен: отсутствует /dev/vboxdrv. Его host CLI
-  orchestration проверяется mock tests; целевой VM acceptance check описан
-  в releasing.md и остаётся перед публикацией draft.
+  orchestration здесь проверяется mock tests. Результаты отдельной ручной
+  проверки на настоящем VirtualBox приведены выше; исправленный кандидат
+  требует повторной проверки перед публикацией.
 - QEMU TCG проверки функциональные; они не являются hardware/throughput benchmark.
 - AF_XDP, guest A/B updates, rollback данных и готовый NGFW не входят в 0.1.0.
