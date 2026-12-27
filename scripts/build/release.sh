@@ -32,6 +32,7 @@ if [[ -e "$OUTPUT" ]]; then
   exit 1
 fi
 ./scripts/dev/check.sh
+./scripts/dev/check-cargo-install.sh
 python3 tools/fetch-sources.py
 export JOBS=${JOBS:-2}
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then

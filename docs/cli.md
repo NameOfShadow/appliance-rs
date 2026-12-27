@@ -1,5 +1,19 @@
 # Работа с самостоятельным CLI
 
+Установка без ручного клонирования репозитория:
+
+```sh
+cargo install appliance-cli
+appliance new my-app
+cd my-app
+appliance build
+appliance run
+```
+
+Исходный тег GitHub v0.1.1 предшествует добавлению команды export.
+Порядок публикации:
+[crates-io.md](crates-io.md).
+
 Установить из текущего checkout:
 
 ```sh
@@ -156,3 +170,21 @@ appliance activate candidate --verify-key /path/to/trusted-public.pem
 по умолчанию нет. Без verify-key activate остаётся инструментом для локальных
 доверенных образов с проверкой SHA-256. Это подписи release artifacts на host,
 а не secure boot гостевой ОС.
+
+## Экспорт образов
+
+После изменения исходников или параметров заново выполните сборку.
+
+```sh
+appliance build
+appliance export my-app.iso
+appliance export my-app.ova
+```
+
+Команда сохраняет последнюю сборку в новый файл. Каталог должен существовать
+и поддерживать жёсткие ссылки. Для ISO VirtualBox не нужен. Для OVA нужны
+VBoxManage (проверено на VirtualBox 7.2), mke2fs или Nix и backend проекта.
+CLI создаёт отдельную выключенную VM с параметрами проекта, загрузочным ISO
+и чистым диском ext4 размером 1 ГиБ. После экспорта CLI снимает временную VM
+с регистрации. Данные рабочей VM в OVA не входят. При импорте на тот же хост
+выберите свободное имя VM.

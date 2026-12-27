@@ -1,4 +1,5 @@
 mod cache;
+mod export;
 mod project_target;
 
 use std::{
@@ -1176,6 +1177,7 @@ fn dispatch() -> Result<()> {
             Some("list") if args.len()==2=>cache::list(),
             _=>Err("usage: appliance backend install PATH|VERSION [--sha256 HASH] | pack FILE.tar.gz | export DIRECTORY | list".into()),
         },
+        "export" => export::export(&args[1..]),
         "doctor" => doctor(&args[1..]),
         "prepare" => {let p=Project::load()?;let root=prepare(&p)?;println!("Prepared SDK from {}",root.display());Ok(())},
         "build" => {
@@ -1235,7 +1237,7 @@ fn dispatch() -> Result<()> {
         }
         "help" | "--help" | "-h" => {
             println!(
-                "appliance new NAME [DIRECTORY] [--template minimal|router|firewall]\nappliance doctor [--build|--run]\nappliance prepare\nappliance build [--rebuild-kernel]\nappliance run [--provider virtualbox|qemu] [--recreate]\nappliance stop [--force] [--timeout SECONDS]\nappliance remove\nappliance release NAME [--sign-key FILE]\nappliance activate NAME [--verify-key FILE]\n\nappliance backend export DIRECTORY\nappliance backend pack FILE.tar.gz\nappliance backend install PATH|VERSION [--sha256 HASH]\nappliance backend list\n\nLocal backend: APPLIANCE_BACKEND=/path/to/appliance-rs\nInstall: cargo install --path crates/appliance-cli"
+                "appliance new NAME [DIRECTORY] [--template minimal|router|firewall]\nappliance doctor [--build|--run]\nappliance prepare\nappliance build [--rebuild-kernel]\nappliance export FILE.iso|FILE.ova\nappliance run [--provider virtualbox|qemu] [--recreate]\nappliance stop [--force] [--timeout SECONDS]\nappliance remove\nappliance release NAME [--sign-key FILE]\nappliance activate NAME [--verify-key FILE]\n\nappliance backend export DIRECTORY\nappliance backend pack FILE.tar.gz\nappliance backend install PATH|VERSION [--sha256 HASH]\nappliance backend list\n\nLocal backend: APPLIANCE_BACKEND=/path/to/appliance-rs\nInstall: cargo install appliance-cli --locked\nGitHub: cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v{VERSION} --locked appliance-cli"
             );
             Ok(())
         }

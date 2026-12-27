@@ -56,6 +56,24 @@ additional tools listed in the [build guide](docs/releasing.md).
 
 ## Installation
 
+### Cargo
+
+Install the CLI with ISO and OVA export from crates.io:
+
+```sh
+cargo install appliance-cli
+```
+
+This installs the `appliance` command in Cargo's bin directory, normally
+`$HOME/.cargo/bin`. The first `appliance new` downloads the matching backend,
+including the SDK, prebuilt kernels and BusyBox. Subsequent projects reuse
+the cache. You can create projects in any directory.
+
+For instructions on publishing the CLI, see the
+[maintainer guide](docs/crates-io.md).
+
+### Prebuilt binary
+
 Download the Linux CLI archive and `SHA256SUMS` from
 [Releases](https://github.com/NameOfShadow/appliance-rs/releases).
 For version 0.1.1:
@@ -127,6 +145,23 @@ appliance run --recreate
 Recreation preserves the data disk. `stop` requests an ACPI shutdown and falls
 back to a forced power-off if the guest does not respond before the timeout.
 For QEMU, run `poweroff` in the guest; host `stop` and `remove` manage VirtualBox.
+
+## Export images with the crates.io CLI
+
+Run these commands in your project after rebuilding any changed sources.
+
+```sh
+appliance build
+appliance export my-app.iso
+appliance export my-app.ova
+```
+
+Use new filenames on a filesystem supporting hard links. ISO export copies
+the last build. OVA export additionally requires VBoxManage (tested with
+VirtualBox 7.2), mke2fs or Nix, and the project backend. It packages the
+bootable ISO and a fresh 1 GiB ext4 disk using a temporary powered-off VM
+with your CPU, memory and network settings. Existing VM data stays private.
+The original GitHub v0.1.1 binary predates these export commands.
 
 ## Your appliance project
 

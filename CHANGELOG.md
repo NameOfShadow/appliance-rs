@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Export bootable ISO and VirtualBox OVA files from the crates.io CLI.
+- Prepare the standalone appliance-cli crate for crates.io with a focused
+  README, MIT license and explicit package contents.
+- Verify cargo package and installation from the unpacked crate in release CI.
+
 ## 0.1.1
 
 - Refresh project Cargo outputs after relocation so cached builders use the

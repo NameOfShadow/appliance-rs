@@ -430,3 +430,37 @@ esac
             .contains("acpipowerbutton")
     );
 }
+
+#[test]
+fn export_preserves_existing_files_and_requires_current_build() {
+    let root = Folder::new();
+    assert!(cli(&root, &["new", "sample"]).status.success());
+    let project = root.0.join("sample");
+    let out = project.join(".appliance");
+    let call = |file: &str| {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(&project)
+            .args(["export", file])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!call("fresh.iso"));
+    fs::write(out.join("image.iso"), b"boot").unwrap();
+    fs::copy(
+        project.join("appliance.toml"),
+        out.join("build-manifest.toml"),
+    )
+    .unwrap();
+    assert!(call("fresh.iso"));
+    fs::write(out.join("image.iso"), b"next").unwrap();
+    assert!(!call("fresh.iso"));
+    assert_eq!(fs::read(project.join("fresh.iso")).unwrap(), b"boot");
+    assert!(!call("foo.zip"));
+    fs::write(project.join("old.ova"), b"keep").unwrap();
+    assert!(!call("old.ova"));
+    assert_eq!(fs::read(project.join("old.ova")).unwrap(), b"keep");
+    fs::write(out.join("build-manifest.toml"), b"stale").unwrap();
+    assert!(!call("stale.iso"));
+}
