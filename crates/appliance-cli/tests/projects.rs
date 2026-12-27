@@ -1,0 +1,376 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT: AtomicU64 = AtomicU64::new(0);
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "appliance-cli-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn cli(root: &Folder, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_appliance"))
+        .current_dir(&root.0)
+        .env(
+            "APPLIANCE_BACKEND",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .args(args)
+        .output()
+        .unwrap()
+}
+#[test]
+fn templates_are_standalone_and_existing_files_are_preserved() {
+    let root = Folder::new();
+    for (template, profile) in [
+        ("minimal", "minimal"),
+        ("router", "network"),
+        ("firewall", "firewall"),
+    ] {
+        let out = cli(&root, &["new", template, "--template", template]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let project = root.0.join(template);
+        let manifest = fs::read_to_string(project.join("appliance.toml")).unwrap();
+        assert!(manifest.contains(&format!("profile = \"{profile}\"")));
+        assert!(
+            fs::read_to_string(project.join("Cargo.toml"))
+                .unwrap()
+                .contains("[workspace]")
+        );
+        assert!(!cli(&root, &["new", template]).status.success());
+        assert_eq!(
+            manifest,
+            fs::read_to_string(project.join("appliance.toml")).unwrap()
+        );
+    }
+    assert!(!cli(&root, &["new", "../bad"]).status.success());
+}
+#[test]
+fn incompatible_manifests_fail_before_building() {
+    let root = Folder::new();
+    assert!(cli(&root, &["new", "sample"]).status.success());
+    let project = root.0.join("sample");
+    let manifest = project.join("appliance.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    for replacement in [
+        original.replace("format = 1", "format = 99"),
+        format!("{original}\nname = \"duplicate\"\n"),
+        format!("{original}\nunknown = \"value\"\n"),
+        original.replace("adapters = \"1\"", "adapters = \"9\""),
+    ] {
+        fs::write(&manifest, replacement).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(&project)
+            .arg("build")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!project.join(".appliance/rootfs").exists());
+    }
+}
+#[test]
+fn local_releases_detect_corruption_and_restore_images() {
+    let root = Folder::new();
+    assert!(cli(&root, &["new", "sample"]).status.success());
+    let project = root.0.join("sample");
+    let out = project.join(".appliance");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("image.iso"), b"first image").unwrap();
+    fs::copy(
+        project.join("appliance.toml"),
+        out.join("build-manifest.toml"),
+    )
+    .unwrap();
+    let call = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(&project)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(call(&["release", "baseline"]).status.success());
+    fs::write(out.join("image.iso"), b"changed").unwrap();
+    assert!(call(&["activate", "baseline"]).status.success());
+    assert_eq!(fs::read(out.join("image.iso")).unwrap(), b"first image");
+    fs::write(out.join("releases/baseline/image.iso"), b"corrupted").unwrap();
+    assert!(!call(&["activate", "baseline"]).status.success());
+    assert_eq!(fs::read(out.join("image.iso")).unwrap(), b"first image");
+}
+#[test]
+fn virtualbox_recreation_preserves_data_and_configures_lan() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Folder::new();
+    assert!(
+        cli(&root, &["new", "firewall-test", "--template", "firewall"])
+            .status
+            .success()
+    );
+    let project = root.0.join("firewall-test");
+    let output = project.join(".appliance");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("image.iso"), b"test image").unwrap();
+    fs::write(output.join("data.vdi"), b"persistent data").unwrap();
+    let bin = root.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let script = bin.join("VBoxManage");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_VBOX_LOG"
+case "$1" in
+ showvminfo)
+  test -f "$FAKE_VBOX_BASE/.registered" || exit 1
+  printf 'VMState="poweroff"\nCfgFile="%s/%s/%s.vbox"\n' "$FAKE_VBOX_BASE" "$2" "$2"
+  ;;
+ createvm)
+  mkdir -p "$FAKE_VBOX_BASE/$3"
+  touch "$FAKE_VBOX_BASE/.registered" "$FAKE_VBOX_BASE/$3/$3.vbox"
+  ;;
+ unregistervm) rm "$FAKE_VBOX_BASE/.registered" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = root.0.join("vbox.log");
+    let call = || {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(&project)
+            .args(["run", "--recreate"])
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("FAKE_VBOX_BASE", output.join("virtualbox"))
+            .env("FAKE_VBOX_LOG", &log)
+            .output()
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let result = call();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read(output.join("data.vdi")).unwrap(),
+        b"persistent data"
+    );
+    let transcript = fs::read_to_string(log).unwrap();
+    assert!(transcript.contains("unregistervm firewall-test"));
+    assert!(transcript.contains("--nic2 intnet --intnet2 firewall-test-lan2"));
+    assert_eq!(
+        transcript
+            .lines()
+            .filter(|l| l.starts_with("createvm "))
+            .count(),
+        2
+    );
+}
+#[test]
+fn signed_releases_require_a_valid_signature() {
+    if Command::new("openssl").arg("version").output().is_err() {
+        return;
+    }
+    let root = Folder::new();
+    assert!(cli(&root, &["new", "signed-test"]).status.success());
+    let project = root.0.join("signed-test");
+    let out = project.join(".appliance");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("image.iso"), b"signed payload").unwrap();
+    fs::copy(
+        project.join("appliance.toml"),
+        out.join("build-manifest.toml"),
+    )
+    .unwrap();
+    let key = root.0.join("private.pem");
+    let public = root.0.join("public.pem");
+    assert!(
+        Command::new("openssl")
+            .args(["genpkey", "-algorithm", "Ed25519", "-out"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("openssl")
+            .args(["pkey", "-in"])
+            .arg(&key)
+            .args(["-pubout", "-out"])
+            .arg(&public)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let call = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(&project)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        call(&["release", "signed", "--sign-key", key.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(
+        call(&[
+            "activate",
+            "signed",
+            "--verify-key",
+            public.to_str().unwrap()
+        ])
+        .status
+        .success()
+    );
+    fs::write(
+        out.join("releases/signed/release.sig"),
+        b"invalid signature",
+    )
+    .unwrap();
+    fs::write(out.join("image.iso"), b"keep current").unwrap();
+    assert!(
+        !call(&[
+            "activate",
+            "signed",
+            "--verify-key",
+            public.to_str().unwrap()
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(out.join("image.iso")).unwrap(), b"keep current");
+}
+#[test]
+fn doctor_accepts_nix_provided_image_tools() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Folder::new();
+    assert!(cli(&root, &["new", "doctor-test"]).status.success());
+    let bin = root.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let shell = Command::new("sh")
+        .args(["-c", "command -v sh"])
+        .output()
+        .unwrap();
+    let shell = String::from_utf8(shell.stdout).unwrap();
+    std::os::unix::fs::symlink(shell.trim(), bin.join("sh")).unwrap();
+    for tool in [
+        "cargo",
+        "python3",
+        "sha256sum",
+        "VBoxManage",
+        "mke2fs",
+        "nix-shell",
+        "rustup",
+    ] {
+        let path = bin.join(tool);
+        fs::write(&path, "#!/bin/sh\nprintf 'x86_64-unknown-linux-musl\\n'\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let call = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(root.0.join("doctor-test"))
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = call(&["doctor"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("NIX grub-mkrescue"));
+    assert!(text.contains("NIX xorriso"));
+    let output = call(&["doctor", "--run"]);
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("grub-mkrescue"));
+}
+#[test]
+fn stop_waits_for_shutdown_and_can_force_a_nonresponding_guest() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Folder::new();
+    assert!(cli(&root, &["new", "stop-test"]).status.success());
+    let project = root.0.join("stop-test");
+    let base = project.join(".appliance/virtualbox/stop-test");
+    fs::create_dir_all(&base).unwrap();
+    let cfg = base.join("stop-test.vbox");
+    fs::write(&cfg, "").unwrap();
+    let state = root.0.join("state");
+    fs::write(&state, "running").unwrap();
+    let log = root.0.join("log");
+    let bin = root.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let executable = bin.join("VBoxManage");
+    fs::write(&executable,r#"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_LOG"
+case "$1" in
+ showvminfo) printf 'CfgFile="%s"\nVMState="%s"\n' "$FAKE_CFG" "$(cat "$FAKE_STATE")" ;;
+ controlvm)
+  if [ "$3" = poweroff ]; then printf poweroff > "$FAKE_STATE"; fi
+  if [ "$3" = acpipowerbutton ] && [ "$FAKE_RESPOND" = yes ]; then printf poweroff > "$FAKE_STATE"; fi
+  ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let call = |args: &[&str], respond: &str| {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(&project)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("FAKE_LOG", &log)
+            .env("FAKE_CFG", &cfg)
+            .env("FAKE_STATE", &state)
+            .env("FAKE_RESPOND", respond)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(call(&["stop", "--timeout", "0"], "no").status.success());
+    assert_eq!(fs::read_to_string(&state).unwrap(), "poweroff");
+    let first = fs::read_to_string(&log).unwrap();
+    assert!(first.contains("acpipowerbutton"));
+    assert!(first.contains("controlvm stop-test poweroff"));
+    fs::write(&state, "running").unwrap();
+    fs::write(&log, "").unwrap();
+    assert!(call(&["stop"], "yes").status.success());
+    assert!(
+        !fs::read_to_string(&log)
+            .unwrap()
+            .contains("controlvm stop-test poweroff")
+    );
+    fs::write(&state, "running").unwrap();
+    fs::write(&log, "").unwrap();
+    assert!(call(&["stop", "--force"], "no").status.success());
+    assert!(
+        !fs::read_to_string(&log)
+            .unwrap()
+            .contains("acpipowerbutton")
+    );
+}

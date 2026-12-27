@@ -1,0 +1,11 @@
+format = 1
+name = "runtime-check"
+platform = "0.1.0"
+backend = "../.."
+builder = "build-spec"
+binaries = "appliance-hello"
+target = "x86_64-unknown-linux-musl"
+kernel = "auto"
+profile = "firewall"
+memory = "256"
+cpus = "2"

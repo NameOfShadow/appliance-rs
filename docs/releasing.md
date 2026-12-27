@@ -1,0 +1,144 @@
+# GitHub и выпуск 0.1.0
+
+Целевой репозиторий: `https://github.com/NameOfShadow/appliance-rs`.
+Подготовка файлов не создаёт репозиторий на GitHub и не публикует релиз.
+
+## Первая загрузка проекта
+
+Создать пустой репозиторий `NameOfShadow/appliance-rs` на GitHub без автоматически
+добавленных README/LICENSE. Из локальной рабочей копии с доступным `.git`:
+
+```sh
+git init -b main                 # только если Git ещё не инициализирован
+git add .
+git diff --cached --stat
+git commit -m "Prepare appliance-rs 0.1.0"
+git remote add origin https://github.com/NameOfShadow/appliance-rs.git
+git push -u origin main
+```
+
+Если Git/remote уже существуют, использовать их, предварительно сверив
+`git status` и `git remote -v`. Не перезаписывать существующую историю.
+`.gitignore` исключает build/dist, Cargo outputs, `.appliance`, generated notices
+и личный `demo/`. Публичные примеры находятся в `examples/`.
+
+В Settings → Actions включить Actions. Workflow использует встроенный
+`GITHUB_TOKEN`, отдельный PAT не требуется. Только job создания draft имеет
+`contents: write`; сборки и PR используют `contents: read`.
+В Settings → Code security включить private vulnerability reporting.
+Для main рекомендуется запретить force-push и требовать успешный CI.
+
+## Что делает CI
+
+Push в main и pull request запускают `.github/workflows/ci.yml`, который вызывает
+общий `build.yml`. Он работает на Ubuntu 24.04 x86_64:
+
+1. Устанавливает host tools и Rust из `rust-toolchain.toml`.
+2. Проверяет версии, fmt, unit/integration tests, Clippy и синтаксис скриптов.
+3. Получает upstream sources из `config/sources.json` и сверяет SHA-256.
+4. Собирает статический BusyBox через musl и четыре kernel profiles через GCC.
+   Rust в ядре не нужен: PID 1 и SDK работают в userspace.
+5. Собирает статический CLI, backend и соответствующие исходники с лицензиями.
+6. Устанавливает именно полученный backend в отдельный временный кэш, создаёт
+   свежий проект и собирает ISO без исходного backend checkout.
+7. Через установленный архив собирает runtime-check и шесть раз запускает QEMU TCG:
+   службы, сеть, таймауты, SIGKILL, миграции, persistence, ACPI shutdown и данные
+   после следующего запуска. Firewall проходит три загрузки; остальные профили
+   дополнительно загружаются с проверками DHCP, persistent data и ACPI. После
+   ACPI ext4 переводится в read-only и проходит offline `e2fsck -fn`.
+8. Загружает assets в artifact `appliance-rs-linux-x86_64` на семь дней.
+
+Сборка использует JOBS=2 и ограничение памяти из kernel script; полный проход
+может занять значительное время. CI не использует пользовательский data.vdi.
+Старый локальный output `dist/releases/0.1.0` нужно переместить перед повторной
+сборкой: скрипт отказывается перезаписывать результаты.
+Сборка из Git требует чистый закоммиченный checkout, чтобы commit в release.json
+точно соответствовал исходникам. Изменённые upstream source files в build/
+также отклоняются; свои изменения ядра нужно отдельно включать в source recipes.
+
+## Локальная полная сборка
+
+На Ubuntu 24.04 нужны:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential musl-tools flex bison bc libelf-dev \
+  libssl-dev python3 curl xz-utils bzip2 grub-pc-bin grub-common xorriso \
+  mtools cpio qemu-system-x86 e2fsprogs
+rustup show active-toolchain
+rustup component add rust-docs
+APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
+  ./scripts/build/release.sh --tag v0.1.0
+```
+
+Для отдельной быстрой проверки: `./scripts/dev/check.sh`.
+Nix/LLVM путь разработки сохраняется; release CI использует GCC, чтобы не
+зависеть от Nix daemon или конкретной версии LLVM.
+
+Сборка из `appliance-rs-sources.tar.gz` без Git:
+
+```sh
+tar -xzf appliance-rs-sources.tar.gz
+cd appliance-rs-sources/appliance-rs
+mkdir -p build
+cp ../upstream/* build/
+APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
+  ./scripts/build/release.sh --tag v0.1.0
+```
+
+Исходный commit и epoch берутся из SOURCE_COMMIT/SOURCE_DATE_EPOCH в source
+archive. Generated configs находятся рядом в `generated-configs/`; recipes
+в проекте пересоздают их. Build inputs/toolchain фиксируются, но одинаковые
+бинарники между разными версиями host compiler не обещаются.
+
+## Выпуск
+
+После успешного CI на нужном commit:
+
+```sh
+git tag -a v0.1.0 -m "appliance-rs 0.1.0"
+git push origin v0.1.0
+```
+
+`release.yml` заново собирает и проверяет assets и создаёт **draft release**.
+Tag должен совпадать с версиями CLI/SDK/init/Cargo.lock. Workflow также можно
+повторно запустить через Actions → Release → Run workflow, выбрав tag.
+Опубликованные assets workflow не заменяет. Исправление опубликованной версии
+выпускается новым номером; SHA pin существующих проектов сохраняется.
+
+Перед Publish release:
+
+- Убедиться, что CI/Release прошли и SHA256SUMS проверяет все скачанные assets.
+- Из скачанного CLI и backend создать, собрать и запустить отдельный проект
+  в настоящем VirtualBox с новым именем VM и отдельным data disk.
+- Записать файл в `/data`, выполнить `appliance stop --timeout 20`, убедиться,
+  что forced power-off не применялся, и прочитать файл после повторного запуска.
+- Проверить `appliance run --recreate`: данные должны сохраниться.
+- Проверить, что source archive и notices доступны рядом с бинарниками.
+
+После Publish стандартный CLI получает backend по адресу:
+`https://github.com/NameOfShadow/appliance-rs/releases/download/v0.1.0/backend.tar.gz`.
+До публикации draft недоступен анонимной загрузке: для проверки установить
+скачанный backend вручную. История предыдущей локальной проверки находится в
+validation-2026-12-27.md; актуальная подготовка — validation-0.1.0.md.
+
+## Assets
+
+| Файл | Назначение |
+| --- | --- |
+| appliance-x86_64-linux-musl.tar.gz | CLI, лицензии и notices |
+| appliance-x86_64-linux-musl | Отдельный статический CLI binary |
+| backend.tar.gz / backend.sha256 | SDK, runtime recipes, готовые ядра и BusyBox |
+| appliance-rs-sources.tar.gz | appliance-rs и upstream sources/configs для релиза |
+| release.json | Commit, toolchain, upstream inputs, hashes и размеры assets |
+| SHA256SUMS | Проверка целостности всех остальных assets |
+| qemu-check.log | Лог функциональной проверки полученного backend |
+| LICENSE / THIRD_PARTY.md | Условия распространения и состав |
+
+GitHub source zip/tarball не содержит Linux/BusyBox: для их исходников нужен
+именно `appliance-rs-sources.tar.gz`. Готовый универсальный ISO не публикуется;
+авторы VA собирают собственные образы.
+
+Справка GitHub: [permissions для workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax),
+[draft releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
+[GitHub CLI release create](https://cli.github.com/manual/gh_release_create).

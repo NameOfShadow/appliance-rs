@@ -1,0 +1,109 @@
+import argparse,os,subprocess,selectors,time,shutil,tempfile,select,json
+from pathlib import Path
+parser=argparse.ArgumentParser(description="Boot the runtime workload and check services, DHCP, persistence and ACPI across kernel profiles")
+parser.add_argument("--project",type=Path,required=True,help="built runtime-check project directory")
+parser.add_argument("--kernel",type=Path,required=True)
+parser.add_argument("--extra-kernel",type=Path,action="append",default=[],help="also boot this profile and check persistence, DHCP and ACPI")
+args=parser.parse_args()
+VA=args.project.resolve()
+KERNEL=args.kernel.resolve()
+QEMU=os.environ.get("QEMU") or shutil.which("qemu-system-x86_64")
+if not QEMU:raise SystemExit("QEMU is required; set QEMU=/path/to/qemu-system-x86_64")
+work=tempfile.TemporaryDirectory(prefix="appliance-qemu-check-")
+disk=Path(work.name)/"check-data.raw"
+with disk.open("wb") as f:f.truncate(128*1024*1024)
+subprocess.run(["mke2fs","-q","-t","ext4","-F",str(disk)],check=True)
+log=open(VA/".appliance/qemu-check.log","wb")
+class Guest:
+ def __init__(self,kernel=KERNEL):
+  log.write(('\nBOOT '+kernel.name+'\n').encode());log.flush()
+  self.qmp=Path(work.name)/'qmp'
+  for suffix in ['.in','.out']:
+   path=Path(str(self.qmp)+suffix);path.unlink(missing_ok=True);os.mkfifo(path)
+  self.qmp_in=os.open(str(self.qmp)+'.in',os.O_RDWR|os.O_NONBLOCK)
+  self.qmp_out=os.open(str(self.qmp)+'.out',os.O_RDWR|os.O_NONBLOCK)
+  self.qmp_buffer=b''
+  self.p=subprocess.Popen([QEMU,'-machine','accel=tcg','-m','256','-smp','2','-kernel',str(kernel),'-initrd',str(VA/'.appliance/initramfs.cpio.gz'),'-append','console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=4','-drive',f'file={disk},format=raw,if=virtio','-netdev','user,id=net0','-device','virtio-net-pci,netdev=net0','-display','none','-serial','stdio','-monitor','none','-qmp',f'pipe:{self.qmp}','-no-reboot'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+  self.sel=selectors.DefaultSelector();self.sel.register(self.p.stdout,selectors.EVENT_READ);self.buffer=b''
+ def wait(self,word,timeout=40):
+  end=time.monotonic()+timeout
+  while word not in self.buffer:
+   if time.monotonic()>end:raise RuntimeError(f'timeout waiting for {word!r}: {self.buffer[-3000:]!r}')
+   if self.sel.select(.2):
+    chunk=os.read(self.p.stdout.fileno(),65536)
+    if not chunk:raise RuntimeError('QEMU exited: '+repr(self.buffer[-3000:]))
+    self.buffer+=chunk;log.write(chunk);log.flush()
+  data=self.buffer;self.buffer=b'';return data.decode(errors='replace')
+ def command(self,text,tag):
+  self.p.stdin.write((text+f'; echo __DONE_"{tag}"\n').encode());self.p.stdin.flush()
+  return self.wait(('__DONE_'+tag+'\r\n').encode())
+ def close(self):
+  if self.p.poll() is None:self.p.terminate()
+  try:self.p.wait(timeout=10)
+  except subprocess.TimeoutExpired:self.p.kill();self.p.wait(timeout=10)
+  self.sel.close()
+  self.p.stdin.close();self.p.stdout.close()
+  os.close(self.qmp_in);os.close(self.qmp_out)
+ def qmp_reply(self):
+  end=time.monotonic()+5
+  while b'\n' not in self.qmp_buffer:
+   if time.monotonic()>end:raise RuntimeError('QMP reply timeout')
+   if select.select([self.qmp_out],[],[],.2)[0]:
+    self.qmp_buffer+=os.read(self.qmp_out,65536)
+  line,self.qmp_buffer=self.qmp_buffer.split(b'\n',1)
+  return json.loads(line)
+ def acpi_poweroff(self):
+  assert 'QMP' in self.qmp_reply()
+  for command in ['qmp_capabilities','system_powerdown']:
+   os.write(self.qmp_in,(json.dumps({'execute':command})+'\n').encode())
+   while True:
+    reply=self.qmp_reply()
+    if 'error' in reply:raise RuntimeError(reply)
+    if 'return' in reply:break
+  text=self.wait(b'Power down',timeout=15);print(text)
+  assert 'ACPI power button pressed' in text
+  assert 'stopping services before shutdown' in text
+  assert 'persistent storage remounted read-only' in text
+  assert self.p.wait(timeout=10)==0
+  checked=subprocess.run(['e2fsck','-fn',str(disk)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+  print(checked.stdout.decode(errors='replace'));log.write(checked.stdout);log.flush()
+  checked.check_returncode()
+g=Guest()
+try:
+ g.wait(b'appliance:/root#')
+ text=g.command('sleep 2; appliance-hello control status worker; cat /var/log/worker.log; cat /var/log/identity.log; cat /var/log/platform.log; cat /opt/platform/state/seed.txt','INITIAL');print(text);assert 'WORKER_OK env=hello with spaces cwd=/srv' in text;assert 'running' in text;assert '65534' in text;assert 'PLATFORM_IO_OK' in text
+ g.p.stdin.write(b'appliance-hello control stop worker\n');g.p.stdin.flush();time.sleep(.5)
+ text=g.command('appliance-hello control status worker','STOP');print(text);assert 'stopped' in text
+ text=g.command('appliance-hello control start worker; sleep 1; appliance-hello control status worker','START');print(text);assert 'running' in text
+ text=g.command('appliance-hello control restart prepare; sleep 1; appliance-hello control status prepare','ONCE');print(text);assert 'stopped' in text;assert 'PREPARE_OK' in text
+ text=g.command('appliance-hello control stop stubborn; sleep 6; appliance-hello control status stubborn','FORCE_STOP');print(text);assert 'stopped' in text
+ text=g.command('echo persisted > /opt/platform/state/check.txt; sync; appliance-net status','NETWORK');print(text);assert '10.0.2.15' in text
+ if (VA/'.appliance/rootfs/usr/bin/zerocopy-bench').is_file():
+  text=g.command('zerocopy-bench','BENCH');print(text);assert 'buffered:' in text and 'sendfile:' in text
+ g.p.stdin.write(b'poweroff\n');g.p.stdin.flush();g.p.wait(timeout=15)
+finally:g.close()
+g=Guest()
+try:
+ g.wait(b'appliance:/root#')
+ text=g.command('cat /opt/platform/state/check.txt; cat /srv/migration-count','PERSIST');print(text);assert 'persisted\r\n' in text;assert text.count('applied\r\n')==1
+ # No explicit sync: the ACPI shutdown path must flush this write.
+ text=g.command('echo acpi-persisted > /opt/platform/state/acpi.txt','ACPI_WRITE');print(text)
+ g.acpi_poweroff()
+finally:g.close()
+g=Guest()
+try:
+ g.wait(b'appliance:/root#')
+ text=g.command('cat /opt/platform/state/acpi.txt; cat /srv/migration-count','ACPI_PERSIST');print(text);assert 'acpi-persisted\r\n' in text;assert text.count('applied\r\n')==1
+ g.p.stdin.write(b'poweroff\n');g.p.stdin.flush();assert g.p.wait(timeout=15)==0
+finally:g.close()
+for kernel in args.extra_kernel:
+ g=Guest(kernel.resolve())
+ try:
+  g.wait(b'appliance:/root#')
+  text=g.command('sleep 2; cat /opt/platform/state/acpi.txt; cat /srv/migration-count; appliance-net status','PROFILE');print(kernel.name,text)
+  assert 'acpi-persisted\r\n' in text and text.count('applied\r\n')==1
+  assert '10.0.2.15' in text
+  g.acpi_poweroff()
+ finally:g.close()
+log.close();work.cleanup()
+print('QEMU integration passed: services, DHCP, persistence, migrations, ACPI shutdown and data after restart.')

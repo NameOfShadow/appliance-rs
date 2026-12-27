@@ -1,0 +1,13 @@
+[package]
+name = "appliance-cli"
+description = "Build and run Linux virtual appliances with the appliance-rs SDK"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/NameOfShadow/appliance-rs"
+authors = ["NameOfShadow"]
+rust-version = "1.88"
+
+[[bin]]
+name = "appliance"
+path = "src/main.rs"

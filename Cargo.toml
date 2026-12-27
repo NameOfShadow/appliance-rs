@@ -1,0 +1,25 @@
+[package]
+name = "appliance-init"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/NameOfShadow/appliance-rs"
+authors = ["NameOfShadow"]
+rust-version = "1.88"
+
+[workspace]
+members = ["crates/appliance-sdk", "crates/appliance-cli"]
+resolver = "3"
+
+[dependencies]
+appliance-sdk = { path = "crates/appliance-sdk" }
+
+[[bin]]
+name = "appliance-init"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1

@@ -1,0 +1,13 @@
+[package]
+name = "appliance-sdk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/NameOfShadow/appliance-rs"
+authors = ["NameOfShadow"]
+rust-version = "1.88"
+description = "Typed declarative configuration for Appliance OS images"
+
+[lib]
+name = "appliance_sdk"
+path = "src/lib.rs"

@@ -1,0 +1,57 @@
+name: Build and validate
+
+on:
+  workflow_call:
+    inputs:
+      release-tag:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      APPLIANCE_KERNEL_LLVM: '0'
+      BUSYBOX_CROSS_COMPILE: ''
+      BUSYBOX_CC: musl-gcc
+      JOBS: '2'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build and VM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential musl-tools \
+            flex bison bc libelf-dev libssl-dev python3 curl xz-utils bzip2 \
+            grub-pc-bin grub-common xorriso mtools cpio qemu-system-x86 e2fsprogs
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustup component add rust-docs
+      - name: Build, package and boot the release
+        id: package
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          if [[ -n "$RELEASE_TAG" ]]; then
+            ./scripts/build/release.sh --tag "$RELEASE_TAG"
+          else
+            ./scripts/build/release.sh
+          fi
+          version=$(python3 tools/check-version.py)
+          echo "asset-path=dist/releases/$version/" >> "$GITHUB_OUTPUT"
+      - name: Upload validated release assets
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: appliance-rs-linux-x86_64
+          path: ${{ steps.package.outputs.asset-path }}
+          if-no-files-found: error
+          archive: true
+          compression-level: 0
+          retention-days: 7

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$PROJECT_ROOT"
+
+OUTPUT="${APPLIANCE_OUTPUT_DIR:-$PWD/dist}"
+mkdir -p "$OUTPUT"
+TARGET=x86_64-unknown-linux-musl
+BUSYBOX=${BUSYBOX:-$PWD/dist/busybox-minimal}
+if [[ "$BUSYBOX" == "$PWD/dist/busybox-minimal" && -d build/busybox-1.37.0 ]]; then
+  rebuild_busybox=false
+  if [[ ! -x "$BUSYBOX" || config/busybox-appliance.config -nt "$BUSYBOX" \
+    || scripts/build/build-busybox.sh -nt "$BUSYBOX" ]]; then
+    rebuild_busybox=true
+  elif [[ -d build/busybox-1.37.0 ]] && find build/busybox-1.37.0 -type f -newer "$BUSYBOX" -print -quit | grep -q .; then
+    rebuild_busybox=true
+  fi
+  if [[ "$rebuild_busybox" == true ]]; then
+    ./scripts/build/build-busybox.sh
+  fi
+fi
+if [[ ! -x "$BUSYBOX" ]]; then
+  echo "BusyBox not found; install a backend with prebuilt BusyBox or build it from a source checkout" >&2
+  exit 1
+fi
+
+cargo build --release -p appliance-init --target "$TARGET"
+ROOT="$OUTPUT/rootfs"
+rm -rf "$ROOT"
+mkdir -p "$ROOT"/{bin,data,dev,etc/appliance,home,proc,root,srv,sys,run,tmp,usr/bin,var}
+mkdir -p "$ROOT/run/lock"
+ln -s /run "$ROOT/var/run"
+ln -s /run/lock "$ROOT/var/lock"
+install -m 0755 "build/cargo/$TARGET/release/appliance-init" "$ROOT/init"
+install -m 0755 "$BUSYBOX" "$ROOT/bin/busybox"
+ln -s ../init "$ROOT/bin/appliance-net"
+while IFS= read -r applet; do
+  ln -sf busybox "$ROOT/bin/$applet"
+done < <("$BUSYBOX" --list)
+printf 'appliance-os\n' > "$ROOT/etc/hostname"
+printf 'root:x:0:0:root:/root:/bin/sh\n' > "$ROOT/etc/passwd"
+install -m 0644 config/services.conf "$ROOT/etc/appliance/services.conf"
+install -m 0644 config/network.conf "$ROOT/etc/appliance/network.conf"
+install -m 0644 config/storage.conf "$ROOT/etc/appliance/storage.conf"
+touch "$ROOT/etc/resolv.conf" "$ROOT/etc/appliance/service-options.conf" "$ROOT/etc/appliance/persistent.conf"
+if [[ -f LICENSE ]]; then
+  mkdir -p "$ROOT/usr/share/licenses/appliance"
+  install -m 0644 LICENSE "$ROOT/usr/share/licenses/appliance/LICENSE"
+  if [[ -d licenses ]]; then cp -R licenses/. "$ROOT/usr/share/licenses/appliance/"; fi
+  if [[ -f THIRD_PARTY.md ]]; then
+    install -m 0644 THIRD_PARTY.md "$ROOT/usr/share/licenses/appliance/THIRD_PARTY.md"
+  fi
+fi
+
+if [[ -n "${APPLIANCE_ROOTFS_HOOK:-}" ]]; then
+  if [[ ! -x "$APPLIANCE_ROOTFS_HOOK" ]]; then
+    echo "APPLIANCE_ROOTFS_HOOK is not executable: $APPLIANCE_ROOTFS_HOOK" >&2
+    exit 1
+  fi
+  echo "Applying appliance SDK spec: $APPLIANCE_ROOTFS_HOOK"
+  "$APPLIANCE_ROOTFS_HOOK" "$ROOT"
+fi
+
+# Preserve baked defaults for explicit application/config migrations after bind mounts.
+mkdir -p "$ROOT/usr/lib/appliance/defaults"
+cp "$ROOT/etc/appliance/"*.conf "$ROOT/usr/lib/appliance/defaults/"
+
+mkdir -p dist
+(
+  python3 tools/pack-initramfs.py "$ROOT" "$OUTPUT/initramfs.cpio.gz"
+)
+echo "Built $OUTPUT/initramfs.cpio.gz"

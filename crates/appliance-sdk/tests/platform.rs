@@ -1,0 +1,160 @@
+use appliance_sdk::{ServiceConfig, ServiceSpec};
+#[test]
+fn service_options_survive_encoding_and_validate_dependencies() {
+    let config = ServiceConfig::new([
+        ServiceSpec::once("prepare", "/bin/true"),
+        ServiceSpec::restart("worker", "/usr/bin/worker")
+            .after("prepare")
+            .env("MESSAGE", "hello world # newline\n")
+            .env("EMPTY", "")
+            .working_directory("/srv/worker")
+            .ready_file("/run/worker.ready")
+            .log_file("/var/log/worker.log")
+            .readiness_timeout(7)
+            .restart_delay(3)
+            .user(65534, 65534),
+    ]);
+    let result = ServiceConfig::parse_with_options(
+        &config.render().unwrap(),
+        &config.render_options().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(config, result);
+}
+#[test]
+fn service_cycles_and_unknown_dependencies_fail() {
+    assert!(
+        ServiceConfig::new([
+            ServiceSpec::once("a", "/bin/true").after("b"),
+            ServiceSpec::once("b", "/bin/true").after("a")
+        ])
+        .validate()
+        .is_err()
+    );
+    assert!(
+        ServiceConfig::new([ServiceSpec::once("a", "/bin/true").after("missing")])
+            .validate()
+            .is_err()
+    );
+}
+#[test]
+fn malformed_service_options_fail() {
+    for value in [
+        "a env KEY zzzz",
+        "a directory 2f2e2e2f746d70",
+        "missing delay 1",
+        "a delay -1",
+    ] {
+        assert!(
+            ServiceConfig::parse_with_options("a restart /bin/true\n", value).is_err(),
+            "{value}"
+        );
+    }
+}
+#[test]
+fn sendfile_preserves_cursor_and_handles_partial_chunks() {
+    use std::{
+        fs,
+        io::{Read, Seek},
+        os::unix::net::UnixStream,
+    };
+    let path = std::env::temp_dir().join(format!("appliance-sendfile-{}", std::process::id()));
+    fs::write(&path, b"0123456789").unwrap();
+    let mut file = fs::File::open(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    let (sender, mut receiver) = UnixStream::pair().unwrap();
+    let mut offset = 2;
+    assert_eq!(
+        appliance_sdk::zerocopy::send_file_chunk(&file, &sender, &mut offset, 3).unwrap(),
+        3
+    );
+    assert_eq!(offset, 5);
+    assert_eq!(file.stream_position().unwrap(), 0);
+    let mut bytes = [0; 3];
+    receiver.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"234");
+    offset = 10;
+    assert_eq!(
+        appliance_sdk::zerocopy::send_file_chunk(&file, &sender, &mut offset, 3).unwrap(),
+        0
+    );
+    offset = u64::MAX;
+    assert!(appliance_sdk::zerocopy::send_file_chunk(&file, &sender, &mut offset, 3).is_err());
+}
+#[test]
+fn persistent_paths_are_application_directories() {
+    use appliance_sdk::ApplianceSpec;
+    for path in [
+        "/",
+        "/etc",
+        "/etc/passwd",
+        "/run/state",
+        "/data/app",
+        "/srv/../etc",
+    ] {
+        assert!(
+            ApplianceSpec::new("test")
+                .persistent_directory(path)
+                .validate()
+                .is_err(),
+            "{path}"
+        );
+    }
+    assert!(
+        ApplianceSpec::new("test")
+            .persistent_directory("/opt/app/state")
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        ApplianceSpec::new("test")
+            .persistent_directory("/opt/app")
+            .persistent_directory("/opt/app/state")
+            .validate()
+            .is_err()
+    );
+}
+#[test]
+fn wrong_architecture_and_missing_interpreters_are_rejected() {
+    use appliance_sdk::executable::validate_guest_executable;
+    let path = std::env::temp_dir().join(format!("appliance-elf-{}", std::process::id()));
+    std::fs::write(&path, b"#!/missing/interpreter\n").unwrap();
+    assert!(validate_guest_executable(&path, std::path::Path::new("/tmp")).is_err());
+    let mut elf = vec![0u8; 64];
+    elf[..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2;
+    elf[5] = 1;
+    elf[18] = 183;
+    std::fs::write(&path, &elf).unwrap();
+    assert!(validate_guest_executable(&path, std::path::Path::new("/tmp")).is_err());
+    elf[18] = 62;
+    elf[16] = 1;
+    std::fs::write(&path, &elf).unwrap();
+    assert!(validate_guest_executable(&path, std::path::Path::new("/tmp")).is_err());
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn migrations_validate_and_roundtrip() {
+    use appliance_sdk::{ApplianceSpec, MigrationSpec};
+    let migration = MigrationSpec::new("state-v2", "/usr/bin/app")
+        .arg("migrate")
+        .timeout(10);
+    assert_eq!(
+        MigrationSpec::parse(migration.render().unwrap().trim()).unwrap(),
+        migration
+    );
+    assert!(MigrationSpec::new("bad", "relative").validate().is_err());
+    assert!(
+        MigrationSpec::new("bad", "/bin/true")
+            .timeout(0)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        ApplianceSpec::new("test")
+            .migration(migration.clone())
+            .migration(migration)
+            .validate()
+            .is_err()
+    );
+}

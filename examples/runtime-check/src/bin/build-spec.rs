@@ -1,0 +1,89 @@
+use std::{io, path::PathBuf};
+
+use appliance_sdk::prelude::*;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rootfs = std::env::args_os().nth(1).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "build-spec expects the rootfs directory as its first argument",
+        )
+    })?;
+    let rootfs = PathBuf::from(rootfs);
+
+    let appliance = ApplianceSpec::new("runtime-check")
+        .source_root(env!("CARGO_MANIFEST_DIR"))
+        .interface(NetworkInterface::dhcp_default("eth0"))
+        .storage(StorageSpec::optional_ext4([
+            "/dev/vda1",
+            "/dev/sda1",
+            "/dev/vda",
+            "/dev/sda",
+        ]))
+        .command(CommandSpec::cargo_release(
+            "appliance-hello",
+            "appliance-hello",
+        ))
+        .file(RootfsFile::new(
+            "assets/banner.txt",
+            "/etc/appliance/banner.txt",
+            0o644,
+        ));
+
+    let appliance = appliance
+        .service(ServiceSpec::once("prepare", "/usr/bin/appliance-hello").arg("prepare"))
+        .service(
+            ServiceSpec::restart("worker", "/usr/bin/appliance-hello")
+                .arg("daemon")
+                .after("prepare")
+                .env("TEST_MESSAGE", "hello with spaces")
+                .working_directory("/srv")
+                .ready_file("/run/worker.ready")
+                .log_file("/var/log/worker.log")
+                .restart_delay(2),
+        )
+        .persistent_directory("/opt/platform/state")
+        .file(RootfsFile::new(
+            "assets/banner.txt",
+            "/opt/platform/state/seed.txt",
+            0o644,
+        ));
+    let appliance = appliance.service(
+        ServiceSpec::once("identity", "/usr/bin/appliance-hello")
+            .arg("identity")
+            .user(65534, 65534)
+            .log_file("/var/log/identity.log"),
+    );
+    let appliance = appliance
+        .service(
+            ServiceSpec::restart("stubborn", "/usr/bin/appliance-hello")
+                .arg("ignore-term")
+                .log_file("/var/log/stubborn.log"),
+        )
+        .service(
+            ServiceSpec::restart("never-ready", "/usr/bin/appliance-hello")
+                .arg("daemon")
+                .after("prepare")
+                .env("TEST_MESSAGE", "never ready")
+                .ready_file("/run/never.ready")
+                .readiness_timeout(1)
+                .log_file("/var/log/never-ready.log"),
+        );
+    let appliance = appliance.service(
+        ServiceSpec::once("platform", "/usr/bin/appliance-hello")
+            .arg("platform")
+            .log_file("/var/log/platform.log"),
+    );
+    let appliance = appliance.migration(
+        MigrationSpec::new("state-v1", "/usr/bin/appliance-hello")
+            .arg("migrate")
+            .timeout(10),
+    );
+    appliance.write_rootfs(&rootfs)?;
+    println!(
+        "Applied {} from the user project to {}",
+        appliance.name(),
+        rootfs.display()
+    );
+    Ok(())
+}

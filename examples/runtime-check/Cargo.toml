@@ -1,0 +1,15 @@
+[package]
+name = "runtime-check"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+appliance-sdk = { path = "../../crates/appliance-sdk" }
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1

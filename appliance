@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APPLIANCE_CALLER_DIR="$PWD"
+export APPLIANCE_CALLER_DIR
+# Project commands run in the caller's directory so the Rust CLI can discover
+# appliance.toml. The remaining cases retain the checkout maintenance commands.
+case "${1:-help}" in
+  new|prepare|doctor|run|stop|remove|release|activate|backend|version|--version)
+    export APPLIANCE_BACKEND="$PROJECT_ROOT"
+    exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --target-dir "$PROJECT_ROOT/build/cargo" -p appliance-cli -- "$@"
+    ;;
+  build)
+    if [[ "${2:-}" != iso && "${2:-}" != kernel && "${2:-}" != initramfs && "${2:-}" != busybox ]]; then
+      project_dir="$PWD"
+      while [[ "$project_dir" != / && ! -f "$project_dir/appliance.toml" ]]; do project_dir=$(dirname "$project_dir"); done
+      if [[ -f "$project_dir/appliance.toml" ]]; then
+        exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --target-dir "$PROJECT_ROOT/build/cargo" -p appliance-cli -- "$@"
+      fi
+    fi
+    ;;
+esac
+cd "$PROJECT_ROOT"
+
+usage() {
+  cat <<'EOF'
+appliance-rs project commands
+
+Usage:
+  ./appliance new NAME [DIRECTORY] [--template minimal|router|firewall]
+  ./appliance doctor
+  ./appliance run [--provider virtualbox|qemu] [--recreate]
+  ./appliance stop
+  ./appliance remove
+  ./appliance release NAME
+  ./appliance activate NAME
+  ./appliance backend export DIRECTORY
+  ./appliance build [iso|kernel|initramfs|busybox] [args...]
+  ./appliance vm [create|remove] [args...]
+  ./appliance data-disk [SIZE] [OUTPUT]
+  ./appliance qemu [args...]
+  ./appliance start [args...]
+EOF
+}
+
+command=${1:-help}
+if (($#)); then shift; fi
+
+case "$command" in
+  build)
+    component=${1:-iso}
+    if (($#)); then shift; fi
+    case "$component" in
+      iso) exec ./scripts/build/build-iso.sh "$@" ;;
+      kernel) exec ./scripts/build/build-kernel.sh "$@" ;;
+      initramfs) exec ./scripts/build/build-initramfs.sh "$@" ;;
+      busybox) exec ./scripts/build/build-busybox.sh "$@" ;;
+      *) echo "unknown build component: $component" >&2; usage >&2; exit 2 ;;
+    esac
+    ;;
+  vm)
+    action=${1:-create}
+    if (($#)); then shift; fi
+    case "$action" in
+      create) exec ./scripts/vm/create-virtualbox-vm.sh "$@" ;;
+      remove) exec ./scripts/vm/remove-virtualbox-vm.sh "$@" ;;
+      *) echo "unknown VM action: $action" >&2; usage >&2; exit 2 ;;
+    esac
+    ;;
+  data-disk) exec ./scripts/vm/create-data-disk.sh "$@" ;;
+  qemu) exec ./scripts/dev/run-qemu.sh "$@" ;;
+  start) exec ./scripts/dev/start.sh "$@" ;;
+  help|-h|--help) usage ;;
+  *) echo "unknown command: $command" >&2; usage >&2; exit 2 ;;
+esac
