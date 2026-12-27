@@ -58,7 +58,10 @@ additional tools listed in the [build guide](docs/releasing.md).
 
 ### Cargo
 
-Install the CLI from the release tag:
+Install the published crate with `cargo install appliance-cli`. See the
+[CLI guide](docs/cli.md) for an example Rust service, networking and exports.
+
+To install directly from the release tag:
 
 ```sh
 cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli

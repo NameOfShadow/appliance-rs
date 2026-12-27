@@ -1,65 +1,19 @@
-# GitHub и выпуск 0.2.0
+# Building and releasing appliance-rs 0.2.0
 
-Целевой репозиторий: `https://github.com/NameOfShadow/appliance-rs`.
-Подготовка файлов не создаёт репозиторий на GitHub и не публикует релиз.
+Use a clean committed checkout of NameOfShadow/appliance-rs. Match CLI, SDK,
+init, workspace lockfile, example SDK locks and the runtime-check platform.
+Write `docs/release-0.2.0.md` before tagging. Preserve historical tags and
+published assets. Use a new version for changes to any published package.
 
-## Первая загрузка проекта
-
-Создать пустой репозиторий `NameOfShadow/appliance-rs` на GitHub без автоматически
-добавленных README/LICENSE. Из локальной рабочей копии с доступным `.git`:
+## Local checks and full Linux build
 
 ```sh
-git init -b main                 # только если Git ещё не инициализирован
-git add .
-git diff --cached --stat
-git commit -m "Prepare appliance-rs 0.1.0"
-git remote add origin https://github.com/NameOfShadow/appliance-rs.git
-git push -u origin main
+python3 tools/check-version.py --tag v0.2.0
+./scripts/dev/check.sh
+./scripts/dev/check-cargo-install.sh
 ```
 
-Если Git/remote уже существуют, использовать их, предварительно сверив
-`git status` и `git remote -v`. Не перезаписывать существующую историю.
-`.gitignore` исключает build/dist, Cargo outputs, `.appliance`, generated notices
-и личный `demo/`. Публичные примеры находятся в `examples/`.
-
-В Settings → Actions включить Actions. Workflow использует встроенный
-`GITHUB_TOKEN`, отдельный PAT не требуется. Только job публикации релиза имеет
-`contents: write`; сборки и PR используют `contents: read`.
-В Settings → Code security включить private vulnerability reporting.
-Для main рекомендуется запретить force-push и требовать успешный CI.
-
-## Что делает CI
-
-Push в main и pull request запускают `.github/workflows/ci.yml`, который вызывает
-общий `build.yml`. Он работает на Ubuntu 24.04 x86_64:
-
-1. Устанавливает host tools и Rust из `rust-toolchain.toml`.
-2. Проверяет версии, fmt, unit/integration tests, Clippy и синтаксис скриптов.
-3. Получает upstream sources из `config/sources.json` и сверяет SHA-256.
-4. Собирает статический BusyBox через musl и четыре kernel profiles через GCC.
-   Rust в ядре не нужен: PID 1 и SDK работают в userspace.
-5. Собирает статический CLI, backend и соответствующие исходники с лицензиями.
-6. Устанавливает именно полученный backend в отдельный временный кэш, создаёт
-   свежий проект и собирает ISO без исходного backend checkout. Затем переносит
-   собранный проект, удаляет SDK link и повторяет сборку с недоступным registry.
-7. Через установленный архив собирает runtime-check и шесть раз запускает QEMU TCG:
-   службы, сеть, таймауты, SIGKILL, миграции, persistence, ACPI shutdown и данные
-   после следующего запуска. Firewall проходит три загрузки; остальные профили
-   дополнительно загружаются с проверками DHCP, persistent data и ACPI. После
-   ACPI ext4 переводится в read-only и проходит offline `e2fsck -fn`.
-8. Загружает assets в artifact `appliance-rs-linux-x86_64` на семь дней.
-
-Сборка использует JOBS=2 и ограничение памяти из kernel script; полный проход
-может занять значительное время. CI не использует пользовательский data.vdi.
-Старый локальный output `dist/releases/0.2.0` нужно переместить перед повторной
-сборкой: скрипт отказывается перезаписывать результаты.
-Сборка из Git требует чистый закоммиченный checkout, чтобы commit в release.json
-точно соответствовал исходникам. Изменённые upstream source files в build/
-также отклоняются; свои изменения ядра нужно отдельно включать в source recipes.
-
-## Локальная полная сборка
-
-На Ubuntu 24.04 нужны:
+On Ubuntu 24.04 use the pinned Rust toolchain and the following prerequisites.
 
 ```sh
 sudo apt-get update
@@ -72,14 +26,14 @@ APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
   ./scripts/build/release.sh --tag v0.2.0
 ```
 
-Для отдельной быстрой проверки: `./scripts/dev/check.sh`.
-BusyBox получает Linux UAPI headers через `make headers_install` из закреплённого
-kernel source tree в `build/linux-uapi/`. Для экспорта нужен `rsync`; путь
-добавляется через `-idirafter`, без подключения host glibc headers к musl.
-Nix/LLVM путь разработки сохраняется; release CI использует GCC, чтобы не
-зависеть от Nix daemon или конкретной версии LLVM.
+The script refuses to overwrite `dist/releases/0.2.0`. Move a previous build
+aside first. It rejects changed upstream inputs. Record kernel modifications
+in source recipes. BusyBox uses `make headers_install` and rsync to export
+pinned Linux UAPI headers to `build/linux-uapi/`. The compiler uses
+`-idirafter` to avoid mixing host glibc headers with musl. CI uses GCC while
+local development can use Nix and LLVM.
 
-Сборка из `appliance-rs-sources.tar.gz` без Git:
+To rebuild from the distributed sources outside Git, use the same host tools.
 
 ```sh
 tar -xzf appliance-rs-sources.tar.gz
@@ -90,108 +44,57 @@ APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
   ./scripts/build/release.sh --tag v0.2.0
 ```
 
-Исходный commit и epoch берутся из SOURCE_COMMIT/SOURCE_DATE_EPOCH в source
-archive. Generated configs находятся рядом в `generated-configs/`; recipes
-в проекте пересоздают их. Build inputs/toolchain фиксируются, но одинаковые
-бинарники между разными версиями host compiler не обещаются.
+## CI and acceptance
 
-## Выпуск
+Push the reviewed commit to `main`. The CI workflow validates versions,
+formatting, Rust and Python tests, Clippy, script syntax and crate installation.
+It fetches verified upstream sources, builds BusyBox and four kernels,
+packages the CLI, backend, sources and notices, installs the packaged backend,
+builds a fresh project, moves it and rebuilds offline. QEMU boots the runtime
+workload across the profiles to check networking, service behavior, storage,
+migrations and shutdown. Download the exact commit's validated artifacts and
+run `sha256sum --check SHA256SUMS` in the asset directory.
 
-Перед отправкой тега проверить кандидат из CI artifacts:
+For VM changes, test a fresh project with an isolated cache and VM. Boot the
+ISO in VirtualBox, write a marker to `/data`, run `appliance stop --timeout 20`
+and verify ACPI shutdown without forced power-off. Restart, recreate with
+`appliance run --recreate` and confirm the marker survives. Export ISO and
+OVA, verify the embedded ISO, import under a unique name and boot the result.
+A clean OVA must exclude the developer's persistent data. Check licenses,
+source coverage and the absence of credentials, VM disks and local files.
 
-- Убедиться, что CI прошёл и SHA256SUMS проверяет все скачанные assets.
-- Из скачанного CLI и backend создать, собрать и запустить отдельный проект
-  в настоящем VirtualBox с новым именем VM и отдельным data disk.
-- Записать файл в `/data`, выполнить `appliance stop --timeout 20`, убедиться,
-  что forced power-off не применялся, и прочитать файл после повторного запуска.
-- Проверить `appliance run --recreate`: данные должны сохраниться.
-- Проверить, что source archive и notices доступны рядом с бинарниками.
+## Publication
 
-После успешного CI и приёмки на нужном commit:
+After the exact commit passes acceptance and the tag is available, run:
 
 ```sh
 git tag -a v0.2.0 -m "appliance-rs 0.2.0"
 git push origin v0.2.0
 ```
 
-`release.yml` находит успешный push-run CI для **точного commit тега** в main
-этого репозитория и использует его готовые assets. Если CI ещё работает,
-workflow ждёт завершения вместо второй полной сборки. Артефакты PR, forks,
-других workflow или другого commit не используются. Если артефакт истёк,
-удалён или подходящего CI нет, выполняется одна полная release-сборка.
-Упавший CI останавливает релиз; запуск с ошибкой не обходится повторной сборкой.
-Затем проверяются SHA256SUMS, версия и commit в release.json, и workflow
-**автоматически публикует GitHub Release**. Ручное нажатие Publish не требуется.
-Если для тега уже есть
-неопубликованный draft, workflow обновляет его assets и описание и публикует его.
-Tag должен совпадать с версиями CLI/SDK/init/Cargo.lock. Workflow также можно
-повторно запустить через Actions → Release → Run workflow, выбрав tag.
-Описание берётся из `docs/release-VERSION.md`; подготовить этот файл до тега.
-Опубликованные assets workflow не заменяет. Исправление опубликованной версии
-выпускается новым номером; SHA pin существующих проектов сохраняется.
-
-Можно отправить main и новый тег одним push. После обновления версий в Cargo
-и подготовки описания новой версии:
-
-```sh
-version=$(python3 tools/check-version.py)
-git tag -a "v$version" -m "appliance-rs $version"
-git push --atomic origin main "v$version"
-```
-
-CI соберёт commit один раз; Release дождётся этого CI и опубликует его пакет.
-При отдельном push тега после успешного CI релиз сразу переходит к скачиванию
-готового пакета. Уже опубликованный `v0.1.0` не перемещать и не пересобирать;
-для следующего релиза поднять версию. Срок хранения CI artifacts — семь дней.
-
-После публикации стандартный CLI получает backend по адресу:
-`https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.0/backend.tar.gz`.
-До публикации установить backend из CI artifacts вручную. Артефакты Actions
-остаются промежуточным хранилищем между build и publish; пользователям доступны
-отдельные файлы в Releases. История предыдущей локальной проверки находится в
-validation-2026-12-27.md; подготовка 0.1.0 — validation-0.1.0.md,
-проверка 0.1.1 — validation-0.1.1.md. Для 0.2.0 см. release-0.2.0.md.
-
-## Исправление неопубликованного кандидата
-
-Если при ручной приёмке обнаружена ошибка, включить исправление в новый commit
-и отправить main. Перед заменой тега убедиться на странице Releases, что
-`v0.2.0` всё ещё **Draft** и никогда не публиковался. Опубликованную версию
-не менять: для неё нужен следующий номер версии.
-
-Из чистой рабочей копии с исправлением, уже отправленным в main:
-
-```sh
-previous_tag=$(git rev-parse refs/tags/v0.2.0)
-git tag -fa v0.2.0 -m "appliance-rs 0.2.0"
-git push --force-with-lease="refs/tags/v0.2.0:$previous_tag" origin refs/tags/v0.2.0
-```
-
-Lease предотвращает перезапись тега, если на сервере он уже изменился.
-Сначала проверить исправленный кандидат из успешного CI run для нового commit.
-После отправки тега Release workflow возьмёт проверенные пакеты CI, обновит assets и
-описание draft и автоматически опубликует релиз. Не публиковать черновик вручную
-во время сборки.
-У старого тестового проекта SHA pin остаётся прежним: для проверки исправленного
-backend создать новый проект с отдельным cache и VM.
+The release workflow waits for an active CI run and reuses successful
+artifacts for the same commit. A missing reusable artifact can trigger a new
+build. A failed CI run blocks publication. The job validates checksums,
+version and commit before creating the release or updating an unpublished
+draft. It refuses to replace public assets. Do not publish a draft manually
+while the workflow runs. For a changed candidate use a separate project,
+cache and VM to avoid stale pins. After publication run
+`./scripts/dev/check-standalone.sh 0.2.0` and follow the [crate guide](crates-io.md).
 
 ## Assets
 
-| Файл | Назначение |
+| File | Contents |
 | --- | --- |
-| appliance-x86_64-linux-musl.tar.gz | CLI, лицензии и notices |
-| appliance-x86_64-linux-musl | Отдельный статический CLI binary |
-| backend.tar.gz / backend.sha256 | SDK, runtime recipes, готовые ядра и BusyBox |
-| appliance-rs-sources.tar.gz | appliance-rs и upstream sources/configs для релиза |
-| release.json | Commit, toolchain, upstream inputs, hashes и размеры assets |
-| SHA256SUMS | Проверка целостности всех остальных assets |
-| qemu-check.log | Лог функциональной проверки полученного backend |
-| LICENSE / THIRD_PARTY.md | Условия распространения и состав |
+| appliance-x86_64-linux-musl.tar.gz | CLI, licenses and notices |
+| appliance-x86_64-linux-musl | Static CLI |
+| backend.tar.gz and backend.sha256 | SDK, runtime recipes, kernels, BusyBox and checksum |
+| appliance-rs-sources.tar.gz | Platform and upstream sources and configurations |
+| release.json | Commit, toolchain, inputs, hashes and asset sizes |
+| SHA256SUMS | Checksums for the other files |
+| qemu-check.log | Packaged backend runtime validation |
+| LICENSE and THIRD_PARTY.md | Redistribution terms and component inventory |
 
-GitHub source zip/tarball не содержит Linux/BusyBox: для их исходников нужен
-именно `appliance-rs-sources.tar.gz`. Готовый универсальный ISO не публикуется;
-авторы VA собирают собственные образы.
-
-Справка GitHub: [permissions для workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax),
-[draft releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
-[GitHub CLI release create](https://cli.github.com/manual/gh_release_create).
+GitHub's automatic source archives omit upstream Linux and BusyBox sources.
+Use the dedicated source bundle. Application authors build their own ISO.
+See [historical checks](validation-2026-12-27.md), [0.1.0](validation-0.1.0.md)
+and [0.1.1](validation-0.1.1.md).

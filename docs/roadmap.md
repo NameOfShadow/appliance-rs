@@ -1,138 +1,41 @@
-# План развития appliance-rs
+# appliance-rs roadmap
 
-## Цель и устройство платформы
+The platform builds Linux virtual appliances from independent Rust projects.
+The project author owns the user interface, network policy, application
+services and data model. The platform provides repeatable image construction,
+a small guest runtime and local VM workflows.
 
-appliance-rs — основа для создания специализированных систем. Основной путь
-автора VA: установить CLI `appliance`, создать отдельный проект, описать систему
-через Rust SDK, добавить свои программы и собрать готовый образ.
+## Delivered through 0.2.0
 
-Платформа состоит из устанавливаемого Rust CLI, библиотеки `appliance-sdk`,
-компонентов гостевой ОС и версионируемых шаблонов. CLI работает на компьютере
-разработчика. SDK описывает состав и настройки образа; приложение автора
-реализует продукт, включая собственный веб-интерфейс или TUI.
+- Standalone CLI, templates, versioned manifest, host checks and project-local
+  outputs. GitHub Releases and local registries supply checksum-pinned
+  backends. Installed projects share cached snapshots.
+- Minimal, network, firewall and storage kernels with verified configuration,
+  optional Kconfig fragments, serialized source builds and cached artifacts.
+  The firewall profile provides Netfilter, nftables, conntrack and NAT support.
+- Rust commands, assets, service ordering, readiness, environment, working
+  directory, numeric identities, logs, restart delays and a local control API.
+  Persistent directories, explicit migrations and ACPI shutdown are available.
+- VirtualBox and QEMU boot, VM recreation with a preserved disk, local ISO
+  activation with optional OpenSSL signatures, ISO export and clean OVA export.
+- Linux sendfile support for file streams. See the [runtime SDK](runtime-sdk.md)
+  and [release checks](releasing.md).
 
-## 1. Самостоятельный CLI и отдельный проект VA
+## Next steps
 
-Реализован Rust crate `appliance-cli` с исполняемым файлом `appliance`.
-Backend выбирается по версии и SHA-256 через кэш и GitHub Releases;
-для разработки можно явно подключить локальный checkout.
+1. Expand manifest parsing and diagnostics. Track the complete dynamic library
+   graph, improve caching by source, toolchain and configuration, and support
+   lifecycle management for background QEMU instances.
+2. Improve service isolation, capabilities and log rotation. Provide complete
+   service, terminal UI, router and firewall examples with clear policy defaults.
+3. Separate management from packet processing. Evaluate AF_XDP and UMEM,
+   queue assignment, buffer ownership, backpressure and fallback behavior.
+   Probe actual driver support and report native versus copied operation.
+   Benchmark throughput, latency, CPU use and packet loss on named hardware.
+4. Establish trusted backend publishers and version compatibility rules.
+   Design guest updates with staged verification, A/B boot and recovery.
+   Define backup, schema compatibility and rollback independently of ISO
+   activation. Current migrations require application-defined recovery.
 
-Рабочий сценарий:
-
-```sh
-appliance new my-appliance
-cd my-appliance
-appliance build
-appliance run --provider virtualbox
-```
-
-- `new NAME [DIRECTORY]` создаёт самостоятельный Cargo-проект из шаблона.
-  Дать выбор шаблона и исключить перезапись существующих файлов.
-- Добавить проектный манифест `appliance.toml`: версия формата, идентичность VA,
-  совместимая версия SDK/backend, builder, guest target, профиль ядра, VM и output.
-  Сетевые настройки и службы описываются Rust SDK; манифест задаёт сборку.
-- CLI сам находит проект, собирает host builder и указанные guest-программы,
-  применяет спецификацию к rootfs и собирает образ. Переменную
-  `APPLIANCE_ROOTFS_HOOK` пользователь вводить не должен.
-- `run` запускает выбранный провайдер; явный `--recreate` пересоздаёт VM,
-  сохраняя data disk. Добавить команды остановки и удаления с чётким разделением
-  VM и постоянных данных.
-- `doctor` показывает недостающие tools, Rust targets и backend. Все выводимые
-  пути и ошибки должны помогать исправить конкретную проблему.
-- Изолировать output каждого VA и кэш платформы: проекты не перезаписывают
-  общий ISO в `dist/` и не делят один data disk.
-
-Готово, когда отдельный проект создаётся, собирается и запускается CLI из своей
-папки без правки исходников ОС, ручных hook-путей и зависимости от текущего cwd.
-Первый рабочий backend может требовать локальный checkout; это явно обозначается.
-
-## 2. Профили ядра и расширяемая сборка
-
-- Добавить профили `minimal`, `network`, `firewall`, `storage` и пользовательские
-  config fragments с проверкой конфликтов и итоговой kernel configuration.
-- Firewall-профиль включает Netfilter/nftables, conntrack и NAT;
-  minimal не включает эти возможности.
-- Поддержать программы на Rust и готовые сторонние executables, assets и нужные
-  shared libraries. Проверять архитектуру и сообщать о недостающих зависимостях.
-- Кэшировать сборку по исходникам, toolchain и конфигурации. Менять только
-  необходимые компоненты, измерять время сборки, размер образа и время загрузки.
-
-Готово, когда автор выбирает системные возможности в проекте VA, а сборка
-включает их в образ и объясняет неподдерживаемые сочетания.
-
-## 3. SDK и надёжный runtime
-
-- Расширить службы: зависимости, готовность, environment, рабочая папка,
-  политика перезапуска, корректное завершение и доступные логи.
-- Описать persistent-каталоги приложений и начальные настройки. Существующие
-  пользовательские настройки должны иметь явную политику миграции при обновлении.
-- Предоставить локальные Rust-интерфейсы управления сетью и службами для
-  приложений автора, с проверкой ошибок и минимальными полномочиями.
-- Документировать запуск произвольных CLI, Ratatui и пользовательских веб-служб.
-
-## 4. Производительность и zero-copy
-
-Zero-copy — требование к проектированию data plane для NGFW и других систем,
-обрабатывающих большие потоки данных. Учитывать его уже при выборе kernel profiles
-на этапе 2; конкретные реализации развивать после появления рабочего baseline.
-
-- Разделить настройки/управление и обработку пакетов: SDK не должен заставлять
-  копировать каждый пакет через общий менеджер или канал управления.
-- Исследовать подходящие возможности ядра и драйверов для прямой работы с
-  буферами, совместного использования памяти и пакетной обработки.
-- Для выбранного механизма описать владение буфером, время жизни, очереди,
-  backpressure и условия, при которых копирование всё же необходимо.
-- Явно сообщать поддерживаемый режим на виртуальном или физическом NIC и
-  предоставлять работающий запасной путь при отсутствии zero-copy.
-- Подтверждать эффект измерениями throughput, latency, CPU, packet loss и числа
-  копирований на одинаковой нагрузке. Не обещать zero-copy на любом NIC.
-
-## 5. Обновления и распространение
-
-- Версионировать CLI, SDK, шаблоны, backend и образы с описанной совместимостью.
-- Добавить проверку целостности получаемых компонентов и воспроизводимый список
-  входов сборки; обеспечить установку CLI и загрузку фиксированной версии backend.
-- Спроектировать обновления образа с сохранением данных, миграциями настроек
-  и возможностью отката.
-- Подготовить полные примеры: простая служба, TUI, роутер и firewall. NGFW
-  требует дополнительных функций продукта, которые реализует его автор.
-
-## Текущее состояние
-
-Проверки и ограничения: [validation-2026-12-27.md](validation-2026-12-27.md).
-
-Работают Rust init, сеть, службы, постоянный диск, SDK для декларации rootfs,
-сборка ISO и создание VirtualBox VM. Пользователь подтвердил запуск команды,
-наличие asset, сеть и сохранение данных в VirtualBox.
-
-Реализован crate `appliance-cli`: new, doctor, build, run (VirtualBox/QEMU),
-stop/remove (VirtualBox), release/activate для локальных ISO, backend export.
-Новые проекты используют appliance.toml и изолированные .appliance/ и target/.
-Host CLI устанавливается из release archive или через cargo install из checkout;
-host tools для сборки ISO и Rust guest-приложений требуются отдельно.
-
-Добавлены kernel profiles и custom fragment, проверка resolved Kconfig,
-сериализация kernel build и кэш с checksum/config verification. Добавлены
-service env/cwd/dependencies/readiness/logging/restart delay, локальное управление
-службами через Rust API и socket PID 1, graceful shutdown, persistent directories.
-Sendfile-примитив и тесты существуют; AF_XDP packet engine ещё не реализован.
-
-Реализованы архивы backend, content-addressed cache и автоматическое получение
-пакетов из HTTPS/локального registry. Для 0.1.0 задан адрес GitHub Releases
-NameOfShadow/appliance-rs; доступность backend начнётся после публикации draft.
-CI собирает CLI/backend/sources, проверяет их и готовит draft по version tag.
-Процесс и критерии публикации: [releasing.md](releasing.md).
-
-Открытые части roadmap: полный TOML parser, публикация public registry и
-доверенные издатели, полный граф shared libraries,
-ротация логов, расширенная модель полномочий/capabilities и управление фоновым QEMU,
-AF_XDP/UMEM с драйверными замерами, guest A/B updates и автоматический откат данных.
-Добавлены явные миграции приложения до старта служб и подписи локальных релизов
-через OpenSSL; доверенные ключи задаёт автор, миграции должны быть идемпотентными.
-Локальные release/activate не заменяют guest update protocol. Эти пункты
-остаются открытыми и не считаются реализованными базовыми примитивами.
-
-Добавлены evdev power button и graceful ACPI shutdown через PID 1; QEMU проверяет
-выключение и сохранность данных после следующего запуска. До Publish release
-повторить проверку на настоящем VirtualBox. Host stop сохраняет явный forced
-fallback при отсутствии ответа гостя.
+These are development directions. The platform does not ship a turnkey
+firewall, an AF_XDP engine or automatic guest and data rollback.
