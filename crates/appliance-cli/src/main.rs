@@ -1,4 +1,7 @@
+mod commands;
+mod guest;
 mod host;
+mod image;
 mod ui;
 use host::{Format, Options};
 mod cache;
@@ -151,6 +154,10 @@ impl Project {
                 "platform",
                 "builder",
                 "binaries",
+                "command-set",
+                "busybox-applets",
+                "busybox-exclude",
+                "required-commands",
                 "target",
                 "kernel",
                 "fragment",
@@ -333,7 +340,7 @@ fn create(args: &[String]) -> Result<()> {
         manifest
     };
     sdk_bridge(&destination, &os)?;
-    fs::write(destination.join("appliance.toml"), &manifest)?;
+    let manifest = format!("{manifest}command-set = \"standard\"\n");
     let profile = match template {
         "router" => "network",
         "firewall" => "firewall",
@@ -379,14 +386,16 @@ fn create(args: &[String]) -> Result<()> {
     ui::line("Next", "appliance build");
     Ok(())
 }
-fn cargo(p: &Project, bin: &str, guest: bool) -> Result<()> {
+fn cargo(p: &Project, bins: &[&str], guest: bool) -> Result<()> {
     let mut c = Command::new("cargo");
     c.current_dir(&p.root)
         .args(["build", "--release", "--manifest-path"])
         .arg(p.root.join("Cargo.toml"))
         .arg("--target-dir")
-        .arg(p.root.join("target"))
-        .args(["--bin", bin]);
+        .arg(p.root.join("target"));
+    for bin in bins {
+        c.args(["--bin", bin]);
+    }
     if guest {
         c.args(["--target", p.get("target")?]);
     }
@@ -469,6 +478,8 @@ fn build(p: &Project, o: Options) -> Result<()> {
     ui::line("Backend", format!("{VERSION} at {}", os.display()));
     fs::create_dir_all(&out)?;
     let _guard = Lock::acquire(&out.join("build.lock"))?;
+    let commands = commands::Selection::load(p, &os)?;
+    ui::line("Commands", commands.summary());
     project_target::prepare(&p.root)?;
     let target = p.get("target")?;
     if !host::target_ready(target) {
@@ -480,9 +491,10 @@ fn build(p: &Project, o: Options) -> Result<()> {
         }
     }
     ui::line("Compile", format!("host builder and {target} guest"));
-    cargo(p, p.get("builder")?, false)?;
-    for bin in p.guest_binaries()? {
-        cargo(p, bin, true)?;
+    cargo(p, &[p.get("builder")?], false)?;
+    let binaries = p.guest_binaries()?;
+    if !binaries.is_empty() {
+        cargo(p, &binaries, true)?;
     }
     let mut kernel = p.kernel()?;
     if p.get("kernel")? == "auto" {
@@ -530,7 +542,10 @@ fn build(p: &Project, o: Options) -> Result<()> {
     run(Command::new(os.join("scripts/build/build-initramfs.sh"))
         .env_remove("CARGO_TARGET_DIR")
         .env("APPLIANCE_OUTPUT_DIR", &out)
+        .env("APPLIANCE_APPLETS", commands.list())
         .env("APPLIANCE_ROOTFS_HOOK", hook))?;
+    commands.validate(&out.join("rootfs"))?;
+    ui::line("OK", "Guest commands and boot dependencies verified");
     let iso = out.join("iso-root");
     if iso.exists() {
         fs::remove_dir_all(&iso)?;
@@ -546,19 +561,11 @@ fn build(p: &Project, o: Options) -> Result<()> {
         "set timeout=0\nmenuentry 'ApplianceOS' {\n linux /boot/vmlinuz console=ttyS0,115200 console=tty0 tsc=nowatchdog rdinit=/init loglevel=5 panic=10\n initrd /boot/initramfs.cpio.gz\n}\n",
     )?;
     let image = out.join("image.iso");
-    let pending = out.join("image.pending.iso");
-    run(
-        Command::new(host::grub().ok_or("GRUB rescue tool missing")?)
-            .env("SOURCE_DATE_EPOCH", "315532800")
-            .arg("-o")
-            .arg(&pending)
-            .arg(&iso),
+    let image_hash = image::assemble(&out, &iso, rebuild_kernel)?;
+    fs::write(
+        out.join("image.sha256"),
+        format!("{image_hash}  {}\n", image.display()),
     )?;
-    host::verify_iso(&pending)?;
-    fs::rename(pending, &image)?;
-    run(Command::new("sha256sum")
-        .arg(&image)
-        .stdout(Stdio::from(fs::File::create(out.join("image.sha256"))?)))?;
     fs::copy(
         p.root.join("appliance.toml"),
         out.join("build-manifest.toml"),
@@ -567,7 +574,7 @@ fn build(p: &Project, o: Options) -> Result<()> {
         "platform={VERSION}\nkernel_sha256={}\ninitramfs_sha256={}\nimage_sha256={}\n",
         digest(&kernel)?,
         digest(&out.join("initramfs.cpio.gz"))?,
-        digest(&image)?
+        image_hash
     );
     for tool in ["cargo", "rustc"] {
         let output = Command::new(tool).arg("--version").output()?;
@@ -686,10 +693,15 @@ fn qemu(p: &Project) -> Result<()> {
     // serial console without changing the universal VirtualBox ISO entry.
     let boot = out.join("qemu-boot");
     let checksum = digest(&image)?;
-    if fs::read_to_string(boot.join("source.sha256"))
-        .ok()
-        .as_deref()
-        != Some(&checksum)
+    let fingerprint = || -> Result<String> {
+        Ok(format!(
+            "{checksum}\n{}\n{}",
+            digest(&boot.join("vmlinuz"))?,
+            digest(&boot.join("initramfs.cpio.gz"))?
+        ))
+    };
+    if !fs::read_to_string(boot.join("source.sha256"))
+        .is_ok_and(|stamp| fingerprint().is_ok_and(|s| s == stamp))
     {
         if boot.exists() {
             fs::remove_dir_all(&boot)?;
@@ -705,7 +717,7 @@ fn qemu(p: &Project) -> Result<()> {
                 .args(["-extract", source])
                 .arg(boot.join(target)))?;
         }
-        fs::write(boot.join("source.sha256"), checksum)?;
+        fs::write(boot.join("source.sha256"), fingerprint()?)?;
     }
     let disk = out.join("qemu-data.raw");
     if !disk.exists() {
@@ -1129,7 +1141,15 @@ fn dispatch() -> Result<()> {
     if args.len() == 2
         && matches!(
             args[0].as_str(),
-            "build" | "doctor" | "new" | "run" | "stop" | "prepare" | "backend" | "export"
+            "commands"
+                | "build"
+                | "doctor"
+                | "new"
+                | "run"
+                | "stop"
+                | "prepare"
+                | "backend"
+                | "export"
         )
         && matches!(args[1].as_str(), "-h" | "--help")
     {
@@ -1138,6 +1158,7 @@ fn dispatch() -> Result<()> {
     }
     match args.first().map(String::as_str).unwrap_or("help") {
         "new" => create(&args[1..]),
+        "commands" if args.len()==1 => commands::Selection::show(&Project::load()?),
         "backend" => match args.get(1).map(String::as_str) {
             Some("export") if args.len()==3=>export_backend(&args[2]),
             Some("pack") if args.len()==3=>cache::pack(&backend()?,&env::current_dir()?.join(&args[2])),

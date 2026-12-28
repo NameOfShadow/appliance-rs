@@ -188,3 +188,10 @@ match or beat BusyBox; otherwise retain the simpler, proven setup.
 using the explicit applet profile. `./appliance start` builds it when absent and then
 rebuilds the initramfs. Removing only symlinks does not remove compiled code;
 the profile is what reduces the BusyBox binary itself.
+
+## Project command selection
+
+The CLI supports standard, minimal and custom command sets in appliance.toml.
+Run `appliance commands` to inspect selected links and compiled applets.
+See the [CLI guide](cli.md#select-guest-commands) for configuration and validation.
+Selection changes symlinks. Rebuild BusyBox to change compiled applets.

@@ -1,14 +1,14 @@
-# Building and releasing appliance-rs 0.2.1
+# Building and releasing appliance-rs 0.2.2
 
 Use a clean committed checkout of NameOfShadow/appliance-rs. Match CLI, SDK,
 init, workspace lockfile, example SDK locks and the runtime-check platform.
-Write `docs/release-0.2.1.md` before tagging. Preserve historical tags and
+Write `docs/release-0.2.2.md` before tagging. Preserve historical tags and
 published assets. Use a new version for changes to any published package.
 
 ## Local checks and full Linux build
 
 ```sh
-python3 tools/check-version.py --tag v0.2.1
+python3 tools/check-version.py --tag v0.2.2
 ./scripts/dev/check.sh
 ./scripts/dev/check-cargo-install.sh
 ```
@@ -23,10 +23,10 @@ sudo apt-get install -y build-essential musl-tools flex bison bc libelf-dev \
 rustup show active-toolchain
 rustup component add rust-docs
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.2.1
+  ./scripts/build/release.sh --tag v0.2.2
 ```
 
-The script refuses to overwrite `dist/releases/0.2.1`. Move a previous build
+The script refuses to overwrite `dist/releases/0.2.2`. Move a previous build
 aside first. It rejects changed upstream inputs. Record kernel modifications
 in source recipes. BusyBox uses `make headers_install` and rsync to export
 pinned Linux UAPI headers to `build/linux-uapi/`. The compiler uses
@@ -41,7 +41,7 @@ cd appliance-rs-sources/appliance-rs
 mkdir -p build
 cp ../upstream/* build/
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.2.1
+  ./scripts/build/release.sh --tag v0.2.2
 ```
 
 ## CI and acceptance
@@ -68,8 +68,8 @@ source coverage and the absence of credentials, VM disks and local files.
 After the exact commit passes acceptance and the tag is available, run:
 
 ```sh
-git tag -a v0.2.1 -m "appliance-rs 0.2.1"
-git push origin v0.2.1
+git tag -a v0.2.2 -m "appliance-rs 0.2.2"
+git push origin v0.2.2
 ```
 
 The release workflow waits for an active CI run and reuses successful
@@ -79,7 +79,7 @@ version and commit before creating the release or updating an unpublished
 draft. It refuses to replace public assets. Do not publish a draft manually
 while the workflow runs. For a changed candidate use a separate project,
 cache and VM to avoid stale pins. After publication run
-`./scripts/dev/check-standalone.sh 0.2.1` and follow the [crate guide](crates-io.md).
+`./scripts/dev/check-standalone.sh 0.2.2` and follow the [crate guide](crates-io.md).
 
 ## Assets
 

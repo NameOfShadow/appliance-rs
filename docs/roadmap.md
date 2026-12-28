@@ -21,6 +21,18 @@ a small guest runtime and local VM workflows.
 - Linux sendfile support for file streams. See the [runtime SDK](runtime-sdk.md)
   and [release checks](releasing.md).
 
+## Prepared for 0.2.2
+
+Configurable guest command links, explicit compiled applet exclusions,
+boot executable and shared-library checks, verified ISO reuse and OVA
+content checks have passed local acceptance. Ubuntu acceptance includes a
+real dynamic application boot, recovery of corrupted QEMU boot files and
+a rebuilt BusyBox that omits vi. Publication awaits CI and a release decision.
+
+The CLI guide describes the supported loader search and its limits.
+Background QEMU management and a complete dynamic loader model remain
+development directions below.
+
 ## Next steps
 
 1. Expand manifest parsing and diagnostics. Track the complete dynamic library

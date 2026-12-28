@@ -11,7 +11,7 @@ outside the supplied profiles needs a source checkout.
 `APPLIANCE_CACHE_DIR` overrides `$XDG_CACHE_HOME/appliance` or
 `$HOME/.cache/appliance`. Snapshots coexist in `backends/<version>/<sha256>/`.
 The project uses `appliance-sdk = { path = ".appliance/sdk" }` and pins
-`backend = "cache:0.2.1"` plus a 64-digit hexadecimal `backend-sha256`.
+`backend = "cache:0.2.2"` plus a 64-digit hexadecimal `backend-sha256`.
 Keep the generated manifest and Cargo files under version control. Run
 `appliance prepare` or `appliance build` to restore the SDK link after moving
 or cloning. The CLI refreshes stale Cargo outputs after relocation. A
@@ -45,7 +45,7 @@ Each published release supplies `backend.tar.gz` and `backend.sha256`.
 Drafts cannot serve anonymous downloads. Set `APPLIANCE_DEFAULT_REGISTRY`
 at compile time or `APPLIANCE_REGISTRY` at runtime. An HTTPS template expands
 `{version}` in place. Plain HTTPS roots and local directories use
-`<base>/0.2.1/<file>`. An installed, matching snapshot permits offline use
+`<base>/0.2.2/<file>`. An installed, matching snapshot permits offline use
 once the host dependencies are available.
 
 Trust the registry operator. The installer checks integrity, but the package
@@ -55,9 +55,9 @@ key registry remain future work. Local ISO signatures are separate.
 ## Validate a published release
 
 ```sh
-./scripts/dev/check-standalone.sh 0.2.1
+./scripts/dev/check-standalone.sh 0.2.2
 cargo build --locked --release -p appliance-cli --target x86_64-unknown-linux-musl
-./scripts/dev/check-standalone.sh 0.2.1 build/cargo/x86_64-unknown-linux-musl/release/appliance
+./scripts/dev/check-standalone.sh 0.2.2 build/cargo/x86_64-unknown-linux-musl/release/appliance
 ```
 
 These checks use an isolated cache, move a built project, restore its SDK

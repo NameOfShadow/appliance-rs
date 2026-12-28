@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+- Select standard, minimal or custom guest command links with protected boot
+  dependencies and an explicit required-command list.
+- Validate guest entry points and transitive shared libraries during builds.
+- Reuse verified ISO images when boot inputs and tool identities match.
+- Validate exported OVA contents and the embedded boot ISO checksum.
+- Show the appliance-cli crates.io version and package link in the README.
+
 ## 0.2.1
 
 - Build an ISO, a VirtualBox OVA or both from a single compilation.

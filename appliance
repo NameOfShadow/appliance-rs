@@ -7,7 +7,7 @@ export APPLIANCE_CALLER_DIR
 # Project commands run in the caller's directory so the Rust CLI can discover
 # appliance.toml. The remaining cases retain the checkout maintenance commands.
 case "${1:-help}" in
-  new|prepare|doctor|export|run|stop|remove|release|activate|backend|version|--version)
+  new|prepare|commands|doctor|export|run|stop|remove|release|activate|backend|version|--version)
     export APPLIANCE_BACKEND="$PROJECT_ROOT"
     exec cargo run --quiet --release --manifest-path "$PROJECT_ROOT/Cargo.toml" --target-dir "$PROJECT_ROOT/build/cargo" -p appliance-cli -- "$@"
     ;;
@@ -29,6 +29,7 @@ appliance-rs project commands
 
 Usage:
   ./appliance new NAME [DIRECTORY] [--template minimal|router|firewall]
+  ./appliance commands
   ./appliance doctor [--build] [--run] [--format iso|ova|both] [--provider virtualbox|qemu]
   ./appliance build [--format iso|ova|both] [--rebuild-kernel]
   ./appliance export FILE.iso|FILE.ova

@@ -307,6 +307,7 @@ impl Checks {
     }
     fn ova(&mut self) {
         self.group("OVA export");
+        self.check(has_tool("tar"), "tar");
         self.check(has_tool("VBoxManage"), "VBoxManage");
         self.disk(true);
     }
@@ -361,13 +362,33 @@ pub fn doctor(args: &[String]) -> Result<()> {
         c.build("x86_64-unknown-linux-musl", o.format != Format::Iso);
     }
     c.group("Backend");
+    if has_tool("curl") {
+        c.mark("OK", "curl (downloads)")
+    } else {
+        c.mark("WARN", "curl unavailable for HTTPS downloads");
+    }
     if env::current_dir()?
         .ancestors()
         .any(|p| p.join("appliance.toml").is_file())
     {
         let p = Project::load()?;
         match p.backend() {
-            Ok(path) => c.mark("OK", &format!("{VERSION} at {}", path.display())),
+            Ok(path) => {
+                c.mark("OK", &format!("{VERSION} at {}", path.display()));
+                if o.build {
+                    c.group("Guest commands");
+                    match super::commands::Selection::load(&p, &path) {
+                        Ok(selection) => c.mark("OK", &selection.summary()),
+                        Err(e)
+                            if !path.join("dist/busybox-minimal").exists()
+                                && path.join("build/busybox-1.37.0").is_dir() =>
+                        {
+                            c.mark("WARN", &e.to_string())
+                        }
+                        Err(e) => c.check(false, &e.to_string()),
+                    }
+                }
+            }
             Err(e) => c.check(false, &format!("project backend: {e}")),
         }
     } else {
@@ -375,11 +396,6 @@ pub fn doctor(args: &[String]) -> Result<()> {
             "WARN",
             "No project selected. Run appliance new my-app or enter a project.",
         );
-    }
-    if has_tool("curl") {
-        c.mark("OK", "curl (downloads)")
-    } else {
-        c.mark("WARN", "curl unavailable for HTTPS downloads");
     }
     if o.runtime {
         c.group("VM provider");

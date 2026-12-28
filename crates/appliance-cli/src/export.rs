@@ -47,9 +47,17 @@ pub fn write(p: &Project, dest: &Path, ova: bool) -> Result<()> {
         let work = dir.canonicalize()?;
         let iso = work.join("image.iso");
         fs::copy(image, &iso)?;
+        let expected = fs::read_to_string(p.output().join("image.sha256"))
+            .map_err(|_| "missing ISO checksum. Run appliance build first.")?;
+        let hash = super::digest(&iso)?;
+        if expected.split_whitespace().next() != Some(hash.as_str()) {
+            return Err("ISO checksum mismatch. Rebuild before exporting.".into());
+        }
         let artifact = if ova {
             make_ova(p, &work, &name)?;
-            work.join("image.ova")
+            let archive = work.join("image.ova");
+            verify_ova(&archive, &hash)?;
+            archive
         } else {
             iso
         };
@@ -99,4 +107,44 @@ fn make_ova(p: &Project, work: &Path, name: &str) -> Result<()> {
             .arg(name))?;
     }
     result
+}
+
+// Verify the private temporary archive before exposing it at the requested path.
+// Stream the boot image out of tar without extracting any archive paths.
+fn verify_ova(archive: &Path, expected: &str) -> Result<()> {
+    use std::process::Stdio;
+    let list = Command::new("tar").arg("-tf").arg(archive).output()?;
+    if !list.status.success() {
+        return Err("cannot read exported OVA".into());
+    }
+    let names = String::from_utf8(list.stdout)?;
+    for suffix in [".ovf", ".vmdk", ".iso", ".mf"] {
+        if names.lines().filter(|n| n.ends_with(suffix)).count() != 1 {
+            return Err(format!("expected one {suffix} entry in OVA").into());
+        }
+    }
+    let member = names
+        .lines()
+        .find(|n| n.ends_with(".iso"))
+        .ok_or("missing OVA ISO")?;
+    let mut tar = Command::new("tar")
+        .arg("-xOf")
+        .arg(archive)
+        .args(["--", member])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let sum = Command::new("sha256sum")
+        .stdin(tar.stdout.take().unwrap())
+        .output();
+    if !tar.wait()?.success() {
+        return Err("cannot read boot image from OVA".into());
+    }
+    let sum = sum?;
+    if !sum.status.success()
+        || String::from_utf8(sum.stdout)?.split_whitespace().next() != Some(expected)
+    {
+        return Err("embedded OVA boot image differs from the built ISO".into());
+    }
+    super::ui::line("OK", "Verified OVA contents and embedded ISO checksum");
+    Ok(())
 }

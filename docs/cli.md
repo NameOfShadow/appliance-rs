@@ -4,7 +4,7 @@ Build an independent Linux x86_64 project on a Linux x86_64 host. See
 [host setup](../README.md#requirements) for the required tools.
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.1 --locked appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.2 --locked appliance-cli
 appliance --version
 appliance new my-app
 cd my-app
@@ -13,7 +13,7 @@ appliance build
 appliance run
 ```
 
-For the crates.io package use `cargo install appliance-cli --version 0.2.1`.
+For the crates.io package use `cargo install appliance-cli --version 0.2.2`.
 In a platform checkout use `cargo install --path crates/appliance-cli`.
 The root `./appliance` launcher also exposes checkout maintenance commands.
 For publication see the [crate guide](crates-io.md).
@@ -148,7 +148,7 @@ Pipes and CI logs get a plain summary. Set `NO_COLOR=1` to disable color.
 
 Projects pin their platform version and backend checksum. For a 0.2.0
 project, keep the matching CLI or port your code and settings into a fresh
-0.2.1 project. Preserve any persistent data separately.
+0.2.2 project. Preserve any persistent data separately.
 
 The first `appliance new` fetches `backend.sha256` and `backend.tar.gz` from
 the matching GitHub release. The cache lives under `$XDG_CACHE_HOME/appliance`
@@ -228,3 +228,71 @@ pkeyutl signatures, supply your own keys. The signature covers the release
 name, platform version and hashes of both files. With `--verify-key`, an
 absent or invalid signature prevents activation. This workflow operates on
 host images. See [service control and migrations](runtime-sdk.md).
+
+## Select guest commands
+
+Set the following optional keys in appliance.toml.
+
+```toml
+command-set = "custom"
+busybox-applets = "ping,uname"
+required-commands = "ping,appliance-hello"
+```
+
+The default command set is standard. It links every applet compiled into the
+backend's BusyBox. The minimal set retains the shell, console, network and
+shutdown tools, with basic inspection commands. The custom set adds named
+BusyBox applets to that protected minimum. Run appliance commands to see the
+selected links and the compiled applet inventory.
+
+busybox-applets accepts a comma-separated list only with the custom set.
+Unavailable applets and duplicate names fail before compilation.
+required-commands checks for executable commands in /bin or /usr/bin after
+the project builder runs. It can name your own Rust utilities.
+
+Command selection controls links in the generated filesystem. The BusyBox
+binary still contains its compiled applets, which remain accessible through
+/bin/busybox APPLET. Changing links provides no security isolation and does
+not reduce the compiled binary. To remove compiled applets, rebuild BusyBox
+with a reviewed configuration and retain the boot dependencies. The CLI does
+not modify shared cached backends or existing VM data for this selection.
+
+The build checks boot and service executables, script interpreters and the
+transitive ELF shared-library graph without running guest programs on the
+host. Dynamic programs require readelf from binutils. Install their loaders
+and libraries in the guest. The checker searches absolute dependency names,
+object-local RPATH/RUNPATH entries including ORIGIN, and common Linux library
+directories. It does not model custom loader caches, inherited RPATH,
+environment-based library search or runtime dlopen calls. Test dynamic
+applications inside the VM.
+
+## Image reuse and export checks
+
+Each build runs Cargo and the project filesystem builder so source and asset
+changes are reflected in the rootfs. The CLI reuses an ISO only when the
+kernel, initramfs, boot configuration and recorded host tools match, its
+checksum is intact and its BIOS boot entry validates. A forced kernel rebuild
+bypasses ISO reuse. QEMU extraction checks the cached kernel and initramfs
+hashes before using them.
+
+OVA export also needs tar. Before exposing the output, export checks the
+source ISO checksum and verifies that the OVA contains an OVF descriptor,
+disk, manifest and the same ISO. Existing output files are preserved.
+
+## Compiled BusyBox exclusions
+
+The optional manifest key `busybox-exclude = "vi"` requires the selected
+BusyBox binary to omit that applet entirely. The build rejects it if the
+applet is still compiled, even when its symlink is absent. Essential boot
+and recovery applets cannot be excluded.
+
+For a source backend, the build recipe accepts
+`APPLIANCE_BUSYBOX_EXCLUDE=vi,ping,nslookup` and
+`APPLIANCE_BUSYBOX_OUTPUT=/absolute/path/busybox`. The supported exclusions
+have reviewed top-level Kconfig switches. Supply the resulting binary with
+`BUSYBOX=/absolute/path/busybox appliance build`. The recipe checks the final
+applet list before installation. The CLI does not automatically rebuild a
+downloaded backend to satisfy exclusions.
+
+Guest loader symlinks resolve relative to the guest root. Absolute symlinks
+cannot select the host's loader or libraries.

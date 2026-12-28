@@ -58,6 +58,7 @@ pub fn help(focus: Option<&str>) {
                 "new NAME [DIRECTORY] [--template minimal|router|firewall]",
                 "doctor [--build] [--run] [--format iso|ova|both] [--provider virtualbox|qemu]",
                 "prepare",
+                "commands",
                 "build [--format iso|ova|both] [--rebuild-kernel]",
                 "export FILE.iso|FILE.ova",
             ][..],
@@ -129,6 +130,7 @@ pub fn help(focus: Option<&str>) {
             println!("  Request ACPI shutdown. After the timeout the VM powers off forcibly.")
         }
         Some("backend") => println!("  Manage cached SDK, kernel and runtime packages."),
+        Some("commands") => println!("  Show BusyBox links and compiled applets for this project."),
         Some("prepare") => println!("  Restore the project SDK link from its pinned backend."),
         Some("export") => println!(
             "  Copy the last build to a new file. OVA needs VirtualBox and uses a fresh disk."

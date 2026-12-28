@@ -12,8 +12,24 @@ nice -n 15 ionice -c 3 make -C "$PROJECT_ROOT/build/linux-7.3.11" \
   -j"$JOBS" ARCH=x86 HOSTCC=gcc INSTALL_HDR_PATH="$UAPI" headers_install
 cd "$PROJECT_ROOT/build/busybox-1.37.0"
 
+EXCLUDED=${APPLIANCE_BUSYBOX_EXCLUDE:-}
+PROFILE=$(mktemp)
+trap 'rm -f "$PROFILE"' EXIT
+python3 - "$PROJECT_ROOT/config/busybox-appliance.config" "$PROFILE" "$EXCLUDED" <<'PYTHON'
+import sys
+from pathlib import Path
+# These optional applets have reviewed, independent top-level Kconfig switches.
+mapping = {"vi": "VI", "ping": "PING", "nslookup": "NSLOOKUP"}
+requested = sys.argv[3].split(",") if sys.argv[3] else []
+if len(set(requested)) != len(requested) or any(n not in mapping for n in requested):
+    raise SystemExit("BusyBox exclusions support only distinct vi,ping,nslookup")
+text = Path(sys.argv[1]).read_text()
+for name in requested:
+    text = text.replace(f"CONFIG_{mapping[name]}=y", f"CONFIG_{mapping[name]}=n")
+Path(sys.argv[2]).write_text(text)
+PYTHON
 nice -n 15 ionice -c 3 make allnoconfig
-python3 - "$PWD/.config" "$PROJECT_ROOT/config/busybox-appliance.config" <<'PY'
+python3 - "$PWD/.config" "$PROFILE" <<'PY'
 from pathlib import Path
 import sys
 
@@ -45,7 +61,13 @@ nice -n 15 ionice -c 3 make -j"$JOBS" \
   CROSS_COMPILE="${BUSYBOX_CROSS_COMPILE-x86_64-unknown-linux-musl-}" \
   CC="${BUSYBOX_CC:-x86_64-unknown-linux-musl-gcc}" \
   CONFIG_EXTRA_CFLAGS="-idirafter $UAPI/include" busybox
-OUT="$PROJECT_ROOT/dist/busybox-minimal"
+for applet in ${EXCLUDED//,/ }; do
+  if ./busybox --list | grep -Fx "$applet"; then
+    echo "excluded applet is still compiled: $applet" >&2
+    exit 1
+  fi
+done
+OUT="${APPLIANCE_BUSYBOX_OUTPUT:-$PROJECT_ROOT/dist/busybox-minimal}"
 mkdir -p "$(dirname "$OUT")"
 install -m 0755 busybox "$OUT"
 echo "Built $OUT"

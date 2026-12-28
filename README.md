@@ -1,6 +1,7 @@
 # appliance-rs
 
 [![CI](https://github.com/NameOfShadow/appliance-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/NameOfShadow/appliance-rs/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/appliance-cli.svg)](https://crates.io/crates/appliance-cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Build specialized Linux virtual appliances with Rust.**
@@ -64,13 +65,13 @@ additional tools listed in the [build guide](docs/releasing.md).
 
 ### Cargo
 
-Install the published crate with `cargo install appliance-cli`. See the
+Install [appliance-cli on crates.io](https://crates.io/crates/appliance-cli) with `cargo install appliance-cli`. See the
 [CLI guide](docs/cli.md) for an example Rust service, networking and exports.
 
 To install directly from the release tag:
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.1 --locked appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.2 --locked appliance-cli
 ```
 
 This installs the `appliance` command in Cargo's bin directory, normally
@@ -85,11 +86,11 @@ For instructions on publishing the CLI, see the
 
 Download the Linux CLI archive and `SHA256SUMS` from
 [Releases](https://github.com/NameOfShadow/appliance-rs/releases).
-For version 0.2.1:
+For version 0.2.2:
 
 ```sh
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.1/appliance-x86_64-linux-musl.tar.gz
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.1/SHA256SUMS
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.2/appliance-x86_64-linux-musl.tar.gz
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.2/SHA256SUMS
 sha256sum --ignore-missing --check SHA256SUMS
 tar -xzf appliance-x86_64-linux-musl.tar.gz
 install -Dm755 appliance-x86_64-linux-musl "$HOME/.local/bin/appliance"

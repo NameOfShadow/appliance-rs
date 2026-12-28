@@ -34,9 +34,14 @@ ln -s /run/lock "$ROOT/var/lock"
 install -m 0755 "build/cargo/$TARGET/release/appliance-init" "$ROOT/init"
 install -m 0755 "$BUSYBOX" "$ROOT/bin/busybox"
 ln -s ../init "$ROOT/bin/appliance-net"
+# Select links only from the compiled applets, before installing project files.
+applets=$("$BUSYBOX" --list)
 while IFS= read -r applet; do
-  ln -sf busybox "$ROOT/bin/$applet"
-done < <("$BUSYBOX" --list)
+  [[ -n "$applet" && "$applet" != */* && "$applet" != . && "$applet" != .. ]] || exit 1
+  if [[ -z "${APPLIANCE_APPLETS:-}" || " $APPLIANCE_APPLETS " == *" $applet "* ]]; then
+    ln -s busybox "$ROOT/bin/$applet"
+  fi
+done <<< "$applets"
 printf 'appliance-os\n' > "$ROOT/etc/hostname"
 printf 'root:x:0:0:root:/root:/bin/sh\n' > "$ROOT/etc/passwd"
 install -m 0644 config/services.conf "$ROOT/etc/appliance/services.conf"

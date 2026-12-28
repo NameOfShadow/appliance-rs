@@ -341,6 +341,7 @@ fn doctor_scopes_dependencies_and_prefers_native_tools() {
         "sha256sum",
         "VBoxManage",
         "mke2fs",
+        "tar",
         "nix-shell",
         "rustup",
     ] {
@@ -351,9 +352,13 @@ fn doctor_scopes_dependencies_and_prefers_native_tools() {
     for tool in ["rustc", "cargo"] {
         fs::write(bin.join(tool), format!("#!/bin/sh\necho {tool} 1.88.0\n")).unwrap();
     }
+    let busybox = bin.join("busybox");
+    fs::write(&busybox, "#!/bin/sh\nprintf '%s\\n' sh setsid cttyhack ip ifconfig route udhcpc sync poweroff reboot mount umount ls cat echo printf ping\n").unwrap();
+    fs::set_permissions(&busybox, fs::Permissions::from_mode(0o755)).unwrap();
     let probe = |args: &[&str], nix: &str| {
         Command::new(env!("CARGO_BIN_EXE_appliance"))
             .current_dir(root.0.join("doctor-test"))
+            .env("BUSYBOX", &busybox)
             .env("APPLIANCE_USE_NIX", nix)
             .env_remove("APPLIANCE_IMAGE_SHELL")
             .env_remove("QEMU")
@@ -488,8 +493,15 @@ fn export_preserves_existing_files_and_requires_current_build() {
         out.join("build-manifest.toml"),
     )
     .unwrap();
+    assert!(!call("missing-checksum.iso"));
+    let digest = Command::new("sha256sum")
+        .arg(out.join("image.iso"))
+        .output()
+        .unwrap();
+    fs::write(out.join("image.sha256"), digest.stdout).unwrap();
     assert!(call("fresh.iso"));
     fs::write(out.join("image.iso"), b"next").unwrap();
+    assert!(!call("damaged.iso"));
     assert!(!call("fresh.iso"));
     assert_eq!(fs::read(project.join("fresh.iso")).unwrap(), b"boot");
     assert!(!call("foo.zip"));
@@ -511,4 +523,51 @@ fn help_is_plain_and_build_rejects_unsupported_formats_before_lookup() {
     let bad = cli(&root, &["build", "--format", "vmdk"]);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--format requires"));
+}
+
+#[test]
+fn commands_report_selected_links_and_reject_an_unavailable_applet() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Folder::new();
+    assert!(cli(&root, &["new", "profiles"]).status.success());
+    let project = root.0.join("profiles");
+    let bb = root.0.join("busybox");
+    fs::write(&bb,"#!/bin/sh\nprintf '%s\\n' sh setsid cttyhack ip ifconfig route udhcpc sync poweroff reboot mount umount ls cat echo printf ping vi\n").unwrap();
+    fs::set_permissions(&bb, fs::Permissions::from_mode(0o755)).unwrap();
+    let list = || {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(&project)
+            .env("BUSYBOX", &bb)
+            .arg("commands")
+            .output()
+            .unwrap()
+    };
+    let path = project.join("appliance.toml");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("standard", "custom");
+    fs::write(&path, format!("{text}busybox-applets = \"ping\"\n")).unwrap();
+    let output = list();
+    assert!(output.status.success());
+    let summary = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        summary
+            .lines()
+            .any(|l| l.contains("Linked") && l.contains("ping") && !l.contains("vi"))
+    );
+    assert!(
+        summary
+            .lines()
+            .any(|l| l.contains("Unlinked") && l.contains("vi"))
+    );
+    fs::write(&path, format!("{text}busybox-exclude = \"vi\"\n")).unwrap();
+    let rejected = list();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("still compiles excluded applet vi")
+    );
+    fs::write(&path, format!("{text}busybox-exclude = \"sh\"\n")).unwrap();
+    assert!(String::from_utf8_lossy(&list().stderr).contains("essential guest applet sh"));
+    fs::write(path, format!("{text}busybox-applets = \"nonexistent\"\n")).unwrap();
+    assert!(!list().status.success());
 }
