@@ -151,6 +151,11 @@ pub fn grub() -> Option<&'static str> {
         .into_iter()
         .find(|s| has_tool(s))
 }
+pub fn mke2fs() -> Option<&'static str> {
+    ["mke2fs", "/usr/sbin/mke2fs", "/sbin/mke2fs"]
+        .into_iter()
+        .find(|tool| has_tool(tool))
+}
 pub fn target_ready(target: &str) -> bool {
     Command::new("rustc")
         .args(["--print", "target-libdir", "--target", target])
@@ -312,10 +317,11 @@ impl Checks {
         self.disk(true);
     }
     fn disk(&mut self, vbox: bool) {
-        if vbox && !has_tool("mke2fs") && self.host.nix() {
+        let available = mke2fs().is_some();
+        if vbox && !available && self.host.nix() {
             self.mark("WARN", "mke2fs (Nix fallback)")
         } else {
-            self.check(has_tool("mke2fs"), "mke2fs (e2fsprogs)");
+            self.check(available, "mke2fs (e2fsprogs)");
         }
     }
 }

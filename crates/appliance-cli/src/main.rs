@@ -338,7 +338,7 @@ fn image_tools_shell(p: &Project, o: &Options) -> Result<bool> {
     );
     let mut shell = Command::new("nix-shell");
     shell.args(["-p", "grub2", "xorriso", "mtools"]);
-    if o.format != Format::Iso && !has_tool("mke2fs") {
+    if o.format != Format::Iso && host::mke2fs().is_none() {
         shell.arg("e2fsprogs");
     }
     run(shell
@@ -668,6 +668,7 @@ fn qemu(p: &Project, development: bool, enroll: Option<&str>) -> Result<()> {
     }
     let disk = out.join("qemu-data.raw");
     if !disk.exists() {
+        let mke2fs = host::mke2fs().ok_or("mke2fs is required; install e2fsprogs")?;
         let pending = out.join("qemu-data.pending.raw");
         let file = fs::OpenOptions::new()
             .create_new(true)
@@ -675,7 +676,7 @@ fn qemu(p: &Project, development: bool, enroll: Option<&str>) -> Result<()> {
             .open(&pending)?;
         file.set_len(1024 * 1024 * 1024)?;
         drop(file);
-        run(Command::new("mke2fs")
+        run(Command::new(mke2fs)
             .args(["-q", "-t", "ext4", "-F"])
             .arg(&pending))?;
         fs::rename(pending, &disk)?;
