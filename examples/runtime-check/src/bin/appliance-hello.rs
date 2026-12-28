@@ -64,6 +64,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Some("identity") => {
+            assert!(appliance_sdk::observe::system_metrics().is_err());
+            println!("OBSERVABILITY_DENIED");
             let status = std::fs::read_to_string("/proc/self/status")?;
             for line in status
                 .lines()
@@ -88,6 +90,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
+        Some("gate") => {
+            let now = std::time::Instant::now();
+            std::fs::write(format!("/run/gate-{}.started", args[1]), "")?;
+            while !std::path::Path::new(&format!("/run/gate-{}.started", args[2])).exists() {
+                assert!(
+                    now.elapsed() < std::time::Duration::from_secs(5),
+                    "independent gate did not launch"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            std::fs::write(format!("/run/gate-{}.ready", args[1]), "")?;
+            println!("GATE_READY {}", args[1]);
+            pause();
+        }
+        Some("leaf") => {
+            assert!(std::path::Path::new("/run/gate-a.ready").is_file());
+            assert!(std::path::Path::new("/run/gate-b.ready").is_file());
+            println!("DEPENDENCIES_READY");
+            eprintln!("LEAF_STDERR");
+            pause();
+        }
+        Some("bad-health") => {
+            std::fs::write("/run/health.live", "")?;
+            std::fs::write("/run/health.ready", "")?;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::fs::remove_file("/run/health.live")?;
+            pause();
+        }
         Some("control") => {
             println!(
                 "{}",
@@ -97,4 +127,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => println!("Hello, Nos!"),
     }
     Ok(())
+}
+
+fn pause() -> ! {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
 }

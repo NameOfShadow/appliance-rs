@@ -33,7 +33,7 @@ pub(crate) fn request_with_timeout(message: &str, timeout: Duration) -> io::Resu
     writeln!(socket, "{message}")?;
     socket.shutdown(std::net::Shutdown::Write)?;
     let mut reply = String::new();
-    socket.take(4096).read_to_string(&mut reply)?;
+    socket.take(48 * 1024).read_to_string(&mut reply)?;
     if reply.starts_with("ERR ") {
         return Err(io::Error::other(reply.trim().to_owned()));
     }

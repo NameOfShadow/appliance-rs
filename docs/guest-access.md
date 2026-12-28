@@ -24,7 +24,11 @@ use the normal run command.
 Enrollment accepts an unenrolled administrator or login account declared in
 the image. Service accounts have locked credentials. The kernel argument
 carries the account name, and the console reads the password. Password
-rotation and SSH key provisioning remain pending. A VirtualBox enrollment
+rotation remains pending. A rotation flow should verify the current
+password over an echo-disabled console and use the same atomic credential
+store, preserving the account's lock state. Provisioned SSH keys require
+a guest login mechanism that authenticates them. The current console uses
+BusyBox password authentication. A VirtualBox enrollment
 would use `appliance.enroll=admin` on a trusted guest boot entry. This path
 still needs VirtualBox acceptance testing.
 

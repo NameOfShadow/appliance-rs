@@ -89,23 +89,40 @@ class Guest:
   checked=subprocess.run(['e2fsck','-fn',str(disk)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
   print(checked.stdout.decode(errors='replace'));log.write(checked.stdout);log.flush()
   checked.check_returncode()
+  return text
 g=Guest(enroll=True)
 try:
  g.login()
  text=g.command('sleep 2; appliance-hello control status worker; cat /var/log/worker.log; cat /var/log/identity.log; cat /var/log/platform.log; cat /opt/platform/state/seed.txt','INITIAL');print(text);assert 'WORKER_OK env=hello with spaces cwd=/srv' in text;assert 'running' in text;assert '65534' in text;assert 'PLATFORM_IO_OK' in text
+ assert 'OBSERVABILITY_DENIED' in text
+ text=g.command('appliance-observe journal --service leaf','JOURNAL');print(text)
+ assert 'info stdout leaf "DEPENDENCIES_READY"' in text and 'warn stderr leaf "LEAF_STDERR"' in text
+ text=g.command('appliance-observe journal --service leaf --severity warn','FILTER');print(text)
+ assert 'warn stderr leaf "LEAF_STDERR"' in text and 'DEPENDENCIES_READY' not in text
+ text=g.command('appliance-observe journal --service leaf --since 18446744073709551615','TIME_FILTER')
+ assert 'LEAF_STDERR' not in text
+ text=g.command('appliance-observe metrics system; appliance-observe metrics service leaf','METRICS');print(text)
+ assert 'cpu_total_ticks: Some(' in text and 'memory_total_bytes: Some(' in text and 'network_rx_bytes: Some(' in text
+ assert 'phase: Ready' in text and 'resident_bytes: Some(' in text
  g.p.stdin.write(b'appliance-hello control stop worker\n');g.p.stdin.flush();time.sleep(.5)
  text=g.command('appliance-hello control status worker','STOP');print(text);assert 'stopped' in text
  text=g.command('appliance-hello control start worker; sleep 1; appliance-hello control status worker','START');print(text);assert 'running' in text
- text=g.command('appliance-hello control restart prepare; sleep 1; appliance-hello control status prepare','ONCE');print(text);assert 'stopped' in text;assert 'PREPARE_OK' in text
+ text=g.command('appliance-hello control restart prepare; sleep 1; appliance-hello control status prepare; appliance-observe journal --service prepare','ONCE');print(text);assert 'stopped' in text;assert 'PREPARE_OK' in text
  text=g.command('appliance-hello control stop stubborn; sleep 6; appliance-hello control status stubborn','FORCE_STOP');print(text);assert 'stopped' in text
+ text=g.command('appliance-observe metrics service health-watch','HEALTH');print(text)
+ assert 'phase: Failed' in text and 'restarts: 1' in text
  text=g.command('echo persisted > /opt/platform/state/check.txt; sync; appliance-net status','NETWORK');print(text);assert '10.0.2.15' in text
  if (VA/'.appliance/rootfs/usr/bin/zerocopy-bench').is_file():
   text=g.command('zerocopy-bench','BENCH');print(text);assert 'buffered:' in text and 'sendfile:' in text
- g.acpi_poweroff()
+ text=g.acpi_poweroff()
+ assert text.index('service leaf exited') < text.index('service gate-a exited')
+ assert text.index('service leaf exited') < text.index('service gate-b exited')
 finally:g.close()
 g=Guest()
 try:
  g.login()
+ text=g.command('appliance-observe journal --service leaf','JOURNAL_PERSIST')
+ assert 'shutdown stop' in text
  text=g.command('cat /opt/platform/state/check.txt; cat /srv/migration-count','PERSIST');print(text);assert 'persisted\r\n' in text;assert text.count('applied\r\n')==1
  # No explicit sync: the ACPI shutdown path must flush this write.
  text=g.command('echo acpi-persisted > /opt/platform/state/acpi.txt','ACPI_WRITE');print(text)

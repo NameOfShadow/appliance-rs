@@ -1,7 +1,10 @@
 pub mod access;
 pub mod build;
 pub mod migration;
+pub mod observe;
+mod service_graph;
 pub use migration::MigrationSpec;
+pub use service_graph::dependency_layers;
 pub mod control;
 pub mod executable;
 pub mod identity;
@@ -401,6 +404,11 @@ pub struct ServiceOptions {
     pub log_file: Option<String>,
     pub restart_delay: u32,
     pub readiness_timeout: u32,
+    pub startup_timeout: u32,
+    pub health_file: Option<String>,
+    pub health_timeout: u32,
+    pub restart_limit: u32,
+    pub max_restart_delay: u32,
     pub identity: Option<(u32, u32)>,
 }
 impl Default for ServiceOptions {
@@ -413,6 +421,11 @@ impl Default for ServiceOptions {
             log_file: None,
             restart_delay: 1,
             readiness_timeout: 30,
+            startup_timeout: 0,
+            health_file: None,
+            health_timeout: 5,
+            restart_limit: 8,
+            max_restart_delay: 60,
             identity: None,
         }
     }
@@ -495,6 +508,26 @@ impl ServiceSpec {
         self.options.readiness_timeout = seconds;
         self
     }
+    /// Deadline for successful completion of a one-shot service. Zero disables it.
+    pub fn startup_timeout(mut self, seconds: u32) -> Self {
+        self.options.startup_timeout = seconds;
+        self
+    }
+    /// A ready long-running service must maintain this marker.
+    pub fn health_file(mut self, path: impl Into<String>, grace_seconds: u32) -> Self {
+        self.options.health_file = Some(path.into());
+        self.options.health_timeout = grace_seconds;
+        self
+    }
+    /// Consecutive failures before the service needs a manual start or restart.
+    pub fn restart_limit(mut self, attempts: u32) -> Self {
+        self.options.restart_limit = attempts;
+        self
+    }
+    pub fn max_restart_delay(mut self, seconds: u32) -> Self {
+        self.options.max_restart_delay = seconds;
+        self
+    }
     pub fn options(&self) -> &ServiceOptions {
         &self.options
     }
@@ -564,6 +597,7 @@ impl ServiceConfig {
             for path in [
                 &service.options.directory,
                 &service.options.ready_file,
+                &service.options.health_file,
                 &service.options.log_file,
             ]
             .into_iter()
@@ -575,22 +609,25 @@ impl ServiceConfig {
                 }
             }
         }
-        // A topological elimination detects cycles and unknown dependencies.
-        let mut done = HashSet::new();
-        loop {
-            let before = done.len();
-            for s in &self.services {
-                if s.options.after.iter().all(|d| done.contains(d.as_str())) {
-                    done.insert(s.name.as_str());
-                }
-            }
-            if done.len() == self.services.len() {
-                break;
-            }
-            if before == done.len() {
-                return Err(SpecError::new("cyclic or unknown service dependency"));
+        for service in &self.services {
+            let options = service.options();
+            if options.restart_limit == 0
+                || options.max_restart_delay == 0
+                || options.health_file.is_some()
+                    && (service.policy() == ServicePolicy::Once || options.health_timeout == 0)
+                || options.startup_timeout > 0 && service.policy() != ServicePolicy::Once
+            {
+                return Err(SpecError::new(format!(
+                    "invalid lifecycle options for {}",
+                    service.name()
+                )));
             }
         }
+        dependency_layers(
+            self.services
+                .iter()
+                .map(|s| (s.name(), s.options().after.as_slice())),
+        )?;
         Ok(())
     }
 
@@ -605,6 +642,7 @@ impl ServiceConfig {
             for (key, value) in [
                 ("directory", &o.directory),
                 ("ready", &o.ready_file),
+                ("health", &o.health_file),
                 ("log", &o.log_file),
             ] {
                 if let Some(value) = value {
@@ -616,6 +654,21 @@ impl ServiceConfig {
             }
             lines.push(format!("{} delay {}", s.name, o.restart_delay));
             lines.push(format!("{} ready-timeout {}", s.name, o.readiness_timeout));
+            let default = ServiceOptions::default();
+            for (key, value, baseline) in [
+                (
+                    "startup-timeout",
+                    o.startup_timeout,
+                    default.startup_timeout,
+                ),
+                ("health-timeout", o.health_timeout, default.health_timeout),
+                ("restart-limit", o.restart_limit, default.restart_limit),
+                ("max-delay", o.max_restart_delay, default.max_restart_delay),
+            ] {
+                if value != baseline {
+                    lines.push(format!("{} {key} {value}", s.name));
+                }
+            }
             if let Some((uid, gid)) = o.identity {
                 lines.push(format!("{} identity {} {}", s.name, uid, gid));
             }
@@ -644,6 +697,7 @@ impl ServiceConfig {
                     .push((fields[2].to_owned(), hex_decode(fields[3])?)),
                 ("directory", 3) => s.options.directory = Some(hex_decode(fields[2])?),
                 ("ready", 3) => s.options.ready_file = Some(hex_decode(fields[2])?),
+                ("health", 3) => s.options.health_file = Some(hex_decode(fields[2])?),
                 ("log", 3) => s.options.log_file = Some(hex_decode(fields[2])?),
                 ("after", 3) => s.options.after.push(fields[2].to_owned()),
                 ("identity", 4) => {
@@ -656,15 +710,28 @@ impl ServiceConfig {
                             .map_err(|_| SpecError::new("invalid GID"))?,
                     ))
                 }
-                ("ready-timeout", 3) => {
-                    s.options.readiness_timeout = fields[2]
+                (key, 3)
+                    if matches!(
+                        key,
+                        "ready-timeout"
+                            | "startup-timeout"
+                            | "health-timeout"
+                            | "restart-limit"
+                            | "max-delay"
+                            | "delay"
+                    ) =>
+                {
+                    let number = fields[2]
                         .parse()
-                        .map_err(|_| SpecError::new("invalid readiness timeout"))?
-                }
-                ("delay", 3) => {
-                    s.options.restart_delay = fields[2]
-                        .parse()
-                        .map_err(|_| SpecError::new("invalid restart delay"))?
+                        .map_err(|_| SpecError::new(format!("invalid service {key}")))?;
+                    match key {
+                        "ready-timeout" => s.options.readiness_timeout = number,
+                        "startup-timeout" => s.options.startup_timeout = number,
+                        "health-timeout" => s.options.health_timeout = number,
+                        "restart-limit" => s.options.restart_limit = number,
+                        "max-delay" => s.options.max_restart_delay = number,
+                        _ => s.options.restart_delay = number,
+                    }
                 }
                 _ => return Err(SpecError::new("unknown service option")),
             }

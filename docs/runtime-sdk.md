@@ -24,17 +24,67 @@ let app = ApplianceSpec::new("example")
         .user(65534, 65534));
 ```
 
-An `after` dependency waits for a successful once service or a started
-restart service. With `ready_file`, the application must create the file
-after startup. PID 1 removes stale readiness files and rejects cycles and
-unknown dependencies. Loss of readiness leaves already running dependents
-alone. On timeout, PID 1 stops the unready service and applies its restart
-policy. Zero disables the timeout. The `user` arguments are guest UID and GID.
+The build validates the dependency graph. Unknown services, duplicate edges
+and cycles fail the build. At boot, PID 1 admits up to eight new services
+per pass. It also limits concurrent startup waits to eight. A service with
+an unlimited startup wait releases its admission slot after 30 seconds.
+Its dependents continue waiting for readiness or successful completion.
 
-Output goes to the console unless `log_file` redirects stdout and stderr.
-Plan for disk usage because logs do not rotate automatically. Legacy
-services.conf arguments cannot contain spaces or shell quoting. Environment
-values support UTF-8 except NUL.
+A one-shot service releases its dependents after a successful exit. Set
+`.startup_timeout(seconds)` to bound its execution. A long-running service
+starts in `Starting` and becomes `Ready` when its optional readiness marker
+appears. `.readiness_timeout(seconds)` bounds the initial wait. Use
+`.health_file(path, grace_seconds)` for a separate ongoing liveness marker.
+A missing health marker puts a ready service in `Unhealthy`, where it
+blocks new dependents and restarts if the grace period expires. Loss of
+readiness also blocks new dependents. Already-running dependents continue.
+
+Restarts use exponential backoff from `.restart_delay(seconds)` up to
+`.max_restart_delay(seconds)`. By default, eight consecutive failures
+leave a service failed until an administrator starts it again. Thirty
+continuous seconds of healthy operation reset the failure count.
+Shutdown stops dependency layers in reverse order. Each layer gets a
+grace period within a ten-second shutdown budget, followed by SIGKILL
+for services that remain. Keep processes in the service's process group
+for supervised shutdown.
+
+Noninteractive services receive closed standard input. Their stdout and
+stderr go to the system journal. An explicit `log_file` also receives both
+streams for compatibility. This file uses ordinary Unix permissions and is
+truncated when it reaches one MiB. A root-opened
+log or marker path needs root-owned, non-writable ancestors. Numeric user
+and group credentials and legacy service configuration remain supported.
+
+## Journal and metrics
+
+```sh
+appliance-observe journal --service worker --severity warn --since 1770000000000 --limit 10
+appliance-observe metrics system
+appliance-observe metrics service worker
+```
+
+Root and enrolled administrators can query observability through the same
+peer-authorized control socket. Interactive console input and exec request
+payloads stay outside service output capture. Service output records identify
+stdout or stderr. The journal uses Unix milliseconds, with severity ordered
+from `info` through `warn` to `error`. A query returns the most recent matching
+records in arrival order. It can return up to 32 records. Oversized
+lines and high-volume output are bounded.
+
+The journal keeps three 256 KiB segments in a private directory under
+`/var/log`. If that directory is unavailable, it tries `/run` and can fall
+back to recent records in memory. File-backed history survives reboot when
+the appliance has persistent `/var` storage. Rotation discards the oldest
+segment.
+
+`appliance_sdk::observe` returns typed journal records and metric snapshots.
+System counters cover uptime, aggregate CPU ticks, memory, mounted data
+disk capacity, and aggregate network bytes. Service snapshots include
+lifecycle phase, the main PID, its uptime, CPU ticks, resident memory and
+the boot-local restart count. Unsupported or unavailable counters are
+optional. Process measurements cover the main process. CPU and network
+rates can be calculated from two samples without running a separate
+collector.
 
 ## Local control
 

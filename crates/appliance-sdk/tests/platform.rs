@@ -12,6 +12,9 @@ fn service_options_survive_encoding_and_validate_dependencies() {
             .log_file("/var/log/worker.log")
             .readiness_timeout(7)
             .restart_delay(3)
+            .max_restart_delay(20)
+            .restart_limit(4)
+            .health_file("/run/worker.healthy", 6)
             .user(65534, 65534),
     ]);
     let result = ServiceConfig::parse_with_options(
@@ -203,4 +206,49 @@ fn identity_roundtrips_and_rejects_privileged_or_ambiguous_accounts() {
             .validate()
             .is_err()
     );
+}
+
+#[test]
+fn dependency_layers_are_stable_and_identify_unknown_edges() {
+    use appliance_sdk::dependency_layers;
+    let dependent = ["first".into(), "second".into()];
+    assert_eq!(
+        dependency_layers([
+            ("first", &[][..]),
+            ("dependent", dependent.as_slice()),
+            ("second", &[][..])
+        ])
+        .unwrap(),
+        vec![vec![0, 2], vec![1]],
+    );
+    let missing = ["missing".into()];
+    assert!(
+        dependency_layers([("first", missing.as_slice())])
+            .unwrap_err()
+            .to_string()
+            .contains("depends on unknown service missing")
+    );
+}
+
+#[test]
+fn journal_wire_keeps_newlines_and_unicode_in_a_single_record() {
+    use appliance_sdk::observe::{JournalFilter, Record, Severity, Stream};
+    let record = Record {
+        timestamp_ms: 42,
+        severity: Severity::Warning,
+        stream: Stream::Stderr,
+        service: Some("worker".into()),
+        message: "line 1\n日本語\0line 2".into(),
+    };
+    let wire = record.encode();
+    assert_eq!(wire.lines().count(), 1);
+    assert_eq!(Record::decode(&wire).unwrap(), record);
+    assert!(
+        !JournalFilter {
+            since_ms: Some(43),
+            ..JournalFilter::default()
+        }
+        .matches(&record)
+    );
+    assert!(Record::decode("42 warn stderr worker xx").is_err());
 }

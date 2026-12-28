@@ -11,12 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use appliance_sdk::{ServiceConfig, ServiceOptions, ServicePolicy, StorageConfig, StoragePolicy};
+use appliance_sdk::{
+    ServiceConfig, ServiceOptions, ServicePolicy, StorageConfig, StoragePolicy, dependency_layers,
+};
+use supervision::Service;
 
 mod access;
 mod dev_exec;
+mod journal;
+mod metrics;
 mod network;
 mod power;
+mod supervision;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -359,86 +365,41 @@ fn mount_persistent_storage() -> bool {
     }
 }
 
-struct Service {
-    name: String,
-    program: String,
-    args: Vec<String>,
-    restart: bool,
-    cleanup_network: bool,
-    finished: bool,
-    child_pid: Option<i32>,
-    retry_at: Instant,
-    options: ServiceOptions,
-    succeeded: bool,
-    configured_restart: bool,
-    stop_deadline: Option<Instant>,
-    requested_restart: bool,
-    stopping_group: Option<i32>,
-    started_at: Instant,
+fn read_service_config(
+    directory: &std::path::Path,
+) -> Result<ServiceConfig, Box<dyn std::error::Error>> {
+    let text = fs::read_to_string(directory.join("services.conf"))?;
+    let options = match fs::read_to_string(directory.join("service-options.conf")) {
+        Ok(options) => options,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(ServiceConfig::parse_with_options(&text, &options)?)
 }
 
 fn load_services() -> Vec<Service> {
-    let text = fs::read_to_string("/etc/appliance/services.conf").unwrap_or_default();
-    let options = fs::read_to_string("/etc/appliance/service-options.conf").unwrap_or_default();
-    let mut services = match ServiceConfig::parse_with_options(&text, &options) {
-        Ok(config) => config
-            .services()
-            .iter()
-            .map(|service| Service {
-                name: service.name().to_owned(),
-                restart: service.policy() == ServicePolicy::Restart,
-                cleanup_network: false,
-                program: service.program().to_owned(),
-                args: service.arguments().to_vec(),
-                finished: false,
-                child_pid: None,
-                retry_at: Instant::now(),
-                options: service.options().clone(),
-                succeeded: false,
-                configured_restart: service.policy() == ServicePolicy::Restart,
-                stop_deadline: None,
-                requested_restart: false,
-                stopping_group: None,
-                started_at: Instant::now(),
-            })
-            .collect(),
-        Err(error) => {
-            eprintln!("appliance-init: invalid service config: {error}");
-            Vec::new()
+    match read_service_config(std::path::Path::new("/etc/appliance")) {
+        Ok(config) if !config.services().is_empty() => {
+            config.services().iter().map(Service::from_spec).collect()
         }
-    };
-    if services.is_empty() {
-        services.push(Service {
-            name: "console".into(),
-            restart: true,
-            cleanup_network: false,
-            program: "/bin/busybox".into(),
-            args: vec![
-                "setsid".into(),
-                "/bin/cttyhack".into(),
-                "/init".into(),
-                "--console-login".into(),
-            ],
-            finished: false,
-            child_pid: None,
-            retry_at: Instant::now(),
-            options: ServiceOptions::default(),
-            succeeded: false,
-            configured_restart: true,
-            stop_deadline: None,
-            requested_restart: false,
-            stopping_group: None,
-            started_at: Instant::now(),
-        });
+        result => {
+            if let Err(error) = result {
+                eprintln!("appliance-init: invalid service config: {error}");
+            }
+            vec![Service::new(
+                "console",
+                "/bin/busybox",
+                ["setsid", "/bin/cttyhack", "/init", "--console-login"]
+                    .map(String::from)
+                    .to_vec(),
+                ServicePolicy::Restart,
+                ServiceOptions::default(),
+            )]
+        }
     }
-    services
 }
 
-const WNOHANG: i32 = 1;
-const SIGTERM: i32 = 15;
-
 unsafe extern "C" {
-    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
     fn signal(signal: c_int, handler: usize) -> usize;
     fn sync();
@@ -464,79 +425,6 @@ fn enable_network_reload_signal() {
     println!("appliance-init: local network reload control enabled");
 }
 
-fn reap_children(services: &mut [Service]) {
-    loop {
-        let mut status = 0;
-        // PID 1 must reap every child, including orphaned grandchildren.
-        let pid = unsafe { waitpid(-1, &mut status, WNOHANG) };
-        if pid == 0 {
-            break;
-        }
-        if pid < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::Interrupted && error.raw_os_error() != Some(10)
-            // ECHILD
-            {
-                eprintln!("appliance-init: waitpid failed: {error}");
-            }
-            break;
-        }
-
-        if let Some(service) = services
-            .iter_mut()
-            .find(|service| service.child_pid == Some(pid))
-        {
-            terminate_service_group(pid);
-            service.stopping_group = Some(pid);
-            if service.stop_deadline.is_none() {
-                service.stop_deadline = Some(Instant::now() + Duration::from_secs(5));
-            }
-            let result = if status & 0x7f == 0 {
-                format!("exit status {}", (status >> 8) & 0xff)
-            } else {
-                format!("signal {}", status & 0x7f)
-            };
-            println!("appliance-init: service {} exited ({result})", service.name);
-            service.child_pid = None;
-            service.succeeded = status == 0;
-            if service.name == "network" {
-                service.cleanup_network = true;
-            }
-            if service.requested_restart {
-                service.requested_restart = false;
-                service.finished = false;
-                service.retry_at = Instant::now();
-            } else if !service.restart {
-                service.finished = true;
-            } else {
-                service.retry_at =
-                    Instant::now() + Duration::from_secs(service.options.restart_delay.into());
-            }
-        } else {
-            println!("appliance-init: reaped orphan child pid {pid}");
-        }
-    }
-}
-
-fn terminate_service_group(pid: i32) {
-    let result = unsafe { kill(-pid, SIGTERM) };
-    if result != 0 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(3) {
-            eprintln!("appliance-init: could not stop service process group {pid}: {error}");
-        }
-    }
-}
-
-fn kernel_uptime_seconds() -> Option<f64> {
-    fs::read_to_string("/proc/uptime")
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
-}
-
 fn configured_hostname() -> String {
     let hostname = fs::read_to_string("/etc/hostname")
         .unwrap_or_else(|_| "appliance-os".to_owned())
@@ -555,7 +443,7 @@ fn configured_hostname() -> String {
     }
 }
 
-fn handle_control_requests(services: &mut [Service]) {
+fn handle_control_requests(services: &mut [Service], journal: &mut journal::Journal) {
     if !NETWORK_RESTART_REQUESTED.swap(false, Ordering::SeqCst) {
         return;
     }
@@ -566,17 +454,7 @@ fn handle_control_requests(services: &mut [Service]) {
         eprintln!("appliance-init: network reload requested but no network service is configured");
         return;
     };
-    service.restart = true;
-    service.finished = false;
-    service.cleanup_network = true;
-    if let Some(pid) = service.child_pid {
-        println!("appliance-init: restarting network service on request");
-        terminate_service_group(pid);
-        service.stopping_group = Some(pid);
-        service.stop_deadline = Some(Instant::now() + Duration::from_secs(5));
-    } else {
-        service.retry_at = Instant::now();
-    }
+    service.request("restart", journal);
 }
 
 extern "C" fn request_poweroff(_: c_int) {
@@ -585,39 +463,57 @@ extern "C" fn request_poweroff(_: c_int) {
 extern "C" fn request_reboot(_: c_int) {
     SHUTDOWN.store(2, Ordering::SeqCst);
 }
-fn shutdown_services(services: &mut [Service], mode: usize) -> ! {
+fn shutdown_services(services: &mut [Service], mode: usize, journal: &mut journal::Journal) -> ! {
+    use appliance_sdk::observe::Severity;
     println!("appliance-init: stopping services before shutdown");
-    let groups: Vec<i32> = services
-        .iter()
-        .flat_map(|service| {
-            [service.child_pid, service.stopping_group]
-                .into_iter()
-                .flatten()
-        })
-        .collect();
-    for service in services.iter_mut() {
-        service.restart = false;
-        service.requested_restart = false;
-        if let Some(pid) = service.child_pid {
-            terminate_service_group(pid);
+    journal.event(None, Severity::Info, "shutdown requested");
+    let mut layers = dependency_layers(
+        services
+            .iter()
+            .map(|s| (s.name.as_str(), s.options.after.as_slice())),
+    )
+    .unwrap_or_else(|_| vec![(0..services.len()).collect()]);
+    layers.reverse();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for batch in &layers {
+        for &index in batch {
+            if services[index].group().is_some() {
+                journal.event(Some(&services[index].name), Severity::Info, "shutdown stop");
+                services[index].shutdown();
+            }
+        }
+        let grace = deadline.min(Instant::now() + Duration::from_secs(5));
+        while Instant::now() < grace && batch.iter().any(|index| services[*index].group().is_some())
+        {
+            supervision::reap(services, journal);
+            for service in services.iter_mut() {
+                service.poll_shutdown(Instant::now(), journal);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        for &index in batch {
+            if let Some(pid) = services[index].group() {
+                supervision::signal_group(pid, libc::SIGKILL);
+                journal.event(
+                    Some(&services[index].name),
+                    Severity::Warning,
+                    "shutdown forced stop",
+                );
+            }
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while groups.iter().any(|pid| unsafe { kill(-*pid, 0) } == 0) && Instant::now() < deadline {
-        reap_children(services);
-        thread::sleep(Duration::from_millis(50));
-    }
-    for pid in &groups {
-        unsafe {
-            kill(-*pid, 9);
-        }
-    }
-    // Reap killed descendants before the final sync so they cannot still write.
     let deadline = Instant::now() + Duration::from_secs(1);
-    while groups.iter().any(|pid| unsafe { kill(-*pid, 0) } == 0) && Instant::now() < deadline {
-        reap_children(services);
+    while Instant::now() < deadline && services.iter().any(|service| service.group().is_some()) {
+        supervision::reap(services, journal);
+        for service in services.iter_mut() {
+            service.poll_shutdown(Instant::now(), journal);
+        }
         thread::sleep(Duration::from_millis(25));
     }
+    for service in services.iter_mut() {
+        service.close_output(journal);
+    }
+    journal.close();
     unsafe {
         sync();
     }
@@ -667,8 +563,10 @@ fn process_service_control(
     listener: &std::os::unix::net::UnixListener,
     services: &mut [Service],
     access: &mut Option<access::Access>,
+    journal: &mut journal::Journal,
 ) {
     use access::Permission;
+    use appliance_sdk::observe::{JournalFilter, MAX_RECORDS, Severity, valid_service};
     use std::io::{Read, Write};
     for _ in 0..8 {
         let Ok((mut stream, _)) = listener.accept() else {
@@ -736,6 +634,38 @@ fn process_service_control(
                         .and_then(|()| access.status(name)),
                     _ => Err(std::io::Error::other("unknown account operation")),
                 },
+                (_, ["v1", "journal", name, level, since, limit]) if administrator => {
+                    let error = || std::io::Error::other("invalid journal filter");
+                    let query = || -> std::io::Result<_> {
+                        let filter = JournalFilter {
+                            service: (*name != "~").then(|| (*name).to_owned()),
+                            minimum_severity: if *level == "-" {
+                                None
+                            } else {
+                                Some(Severity::parse(level).ok_or_else(error)?)
+                            },
+                            since_ms: if *since == "-" {
+                                None
+                            } else {
+                                Some(since.parse().map_err(|_| error())?)
+                            },
+                            limit: limit.parse().map_err(|_| error())?,
+                        };
+                        if !filter.service.as_deref().is_none_or(valid_service)
+                            || !(1..=MAX_RECORDS).contains(&filter.limit)
+                        {
+                            return Err(error());
+                        }
+                        journal.query(&filter)
+                    };
+                    query()
+                }
+                (_, ["v1", "metrics", "system"]) if administrator => Ok(metrics::system()),
+                (_, ["v1", "metrics", "service", name]) if administrator => services
+                    .iter()
+                    .find(|service| service.name == *name)
+                    .map(metrics::service)
+                    .ok_or_else(|| std::io::Error::other("unknown service")),
                 _ => Err(std::io::Error::other("access denied or unknown operation")),
             };
             match response {
@@ -770,36 +700,17 @@ fn process_service_control(
                     stream,
                     "OK {} {} {}",
                     service.name,
-                    service.child_pid.unwrap_or(0),
-                    if service.child_pid.is_some() {
-                        "running"
-                    } else if service.finished {
-                        "stopped"
-                    } else {
-                        "waiting"
-                    }
+                    service.pid().unwrap_or(0),
+                    service.legacy_status()
                 );
             }
-            "start" | "stop" | "restart" => {
-                if fields[0] == "start" && service.child_pid.is_some() {
-                    let _ = stream.write_all(b"OK already running\n");
-                    continue;
-                }
-                service.restart = fields[0] != "stop" && service.configured_restart;
-                service.requested_restart = fields[0] == "restart" && service.child_pid.is_some();
-                service.finished = fields[0] == "stop";
-                service.succeeded = false;
-                if service.name == "network" {
-                    service.cleanup_network = true;
-                }
-                if let Some(pid) = service.child_pid {
-                    terminate_service_group(pid);
-                    service.stopping_group = Some(pid);
-                    service.stop_deadline = Some(Instant::now() + Duration::from_secs(5));
+            action @ ("start" | "stop" | "restart") => {
+                let accepted = service.request(action, journal);
+                let _ = stream.write_all(if accepted {
+                    b"OK accepted\n"
                 } else {
-                    service.retry_at = Instant::now();
-                }
-                let _ = stream.write_all(b"OK accepted\n");
+                    b"OK already running\n"
+                });
             }
             _ => {
                 let _ = stream.write_all(b"ERR unknown action\n");
@@ -808,9 +719,18 @@ fn process_service_control(
     }
 }
 
-fn supervise(mut services: Vec<Service>, mut access: Option<access::Access>) -> ! {
+fn supervise(
+    mut services: Vec<Service>,
+    mut access: Option<access::Access>,
+    mut journal: journal::Journal,
+) -> ! {
     let control = open_service_control();
     let mut power = power::PowerButton::new();
+    journal.event(
+        None,
+        appliance_sdk::observe::Severity::Info,
+        "service supervisor started",
+    );
     unsafe {
         signal(12, request_poweroff as *const () as usize);
         signal(15, request_reboot as *const () as usize);
@@ -821,174 +741,20 @@ fn supervise(mut services: Vec<Service>, mut access: Option<access::Access>) -> 
             println!("appliance-init: ACPI power button pressed");
             SHUTDOWN.store(1, Ordering::SeqCst);
         }
+        if let Some(listener) = &control {
+            process_service_control(listener, &mut services, &mut access, &mut journal);
+        }
+        handle_control_requests(&mut services, &mut journal);
+        supervision::reap(&mut services, &mut journal);
+        for service in &mut services {
+            service.poll(Instant::now(), &mut journal);
+        }
         let shutdown = SHUTDOWN.load(Ordering::SeqCst);
         if shutdown != 0 {
-            shutdown_services(&mut services, shutdown);
+            shutdown_services(&mut services, shutdown, &mut journal);
         }
-        if let Some(listener) = &control {
-            process_service_control(listener, &mut services, &mut access);
-        }
-        handle_control_requests(&mut services);
-        reap_children(&mut services);
-        let mut running = 0;
-        let ready: Vec<String> = services
-            .iter()
-            .filter(|s| {
-                (s.child_pid.is_some()
-                    && s.stopping_group.is_none()
-                    && s.options
-                        .ready_file
-                        .as_ref()
-                        .is_none_or(|p| std::path::Path::new(p).exists()))
-                    || (s.finished && s.succeeded)
-            })
-            .map(|s| s.name.clone())
-            .collect();
-        for service in &mut services {
-            if service.stopping_group.is_none()
-                && service.options.readiness_timeout > 0
-                && service
-                    .options
-                    .ready_file
-                    .as_ref()
-                    .is_some_and(|p| !std::path::Path::new(p).exists())
-                && service.started_at.elapsed()
-                    >= Duration::from_secs(service.options.readiness_timeout.into())
-                && let Some(pid) = service.child_pid
-            {
-                eprintln!("appliance-init: readiness timed out for {}", service.name);
-                terminate_service_group(pid);
-                service.stopping_group = Some(pid);
-                service.stop_deadline = Some(Instant::now() + Duration::from_secs(5));
-            }
-            if let Some(group) = service.stopping_group {
-                let alive = unsafe { kill(-group, 0) } == 0;
-                if alive {
-                    if service
-                        .stop_deadline
-                        .is_some_and(|deadline| Instant::now() >= deadline)
-                    {
-                        unsafe {
-                            kill(-group, 9);
-                        }
-                    }
-                    continue;
-                }
-                service.stopping_group = None;
-                service.stop_deadline = None;
-            }
-            if let Some(pid) = service.child_pid {
-                if service
-                    .stop_deadline
-                    .is_some_and(|deadline| Instant::now() >= deadline)
-                {
-                    unsafe {
-                        kill(-pid, 9);
-                    }
-                    service.stop_deadline = None;
-                }
-                running += 1;
-                continue;
-            }
-            if !service.options.after.iter().all(|d| ready.contains(d)) {
-                continue;
-            }
-            if !service.finished && Instant::now() >= service.retry_at {
-                let mut command = Command::new(&service.program);
-                if let Some((uid, gid)) = service.options.identity {
-                    command.uid(uid).gid(gid);
-                }
-                // The console's `setsid` applet must create its own session.
-                // Making that process a group leader first forces setsid to fork.
-                if service.args.first().is_none_or(|arg| arg != "setsid") {
-                    command.process_group(0);
-                }
-                if service.name == "console" {
-                    command
-                        .current_dir("/root")
-                        .env("HOME", "/root")
-                        .env("PWD", "/root");
-                }
-                if let Some(directory) = &service.options.directory {
-                    command.current_dir(directory);
-                }
-                if let Some(path) = &service.options.ready_file {
-                    let _ = fs::remove_file(path);
-                }
-                let cleanup_network = service.name == "network" && service.cleanup_network;
-                if cleanup_network {
-                    command.env("APPLIANCE_NETWORK_RELOAD", "1");
-                }
-                command
-                    .args(&service.args)
-                    .env("PATH", DEFAULT_PATH)
-                    .env("PS1", "appliance:${PWD}# ")
-                    .env("TERM", "linux")
-                    .stdin(Stdio::inherit())
-                    .stdout(Stdio::inherit())
-                    .stderr(Stdio::inherit());
-                command.envs(service.options.environment.iter().map(|(k, v)| (k, v)));
-                if let Some(path) = &service.options.log_file {
-                    let result = (|| -> std::io::Result<std::fs::File> {
-                        if let Some(parent) = std::path::Path::new(path).parent() {
-                            fs::create_dir_all(parent)?;
-                        }
-                        fs::OpenOptions::new().create(true).append(true).open(path)
-                    })();
-                    match result {
-                        Ok(file) => match file.try_clone() {
-                            Ok(error_file) => {
-                                command.stdout(file).stderr(error_file).stdin(Stdio::null());
-                            }
-                            Err(e) => {
-                                eprintln!("appliance-init: log clone failed: {e}");
-                                service.retry_at = Instant::now() + Duration::from_secs(1);
-                                continue;
-                            }
-                        },
-                        Err(e) => {
-                            eprintln!("appliance-init: log open failed for {}: {e}", service.name);
-                            service.retry_at = Instant::now() + Duration::from_secs(1);
-                            continue;
-                        }
-                    }
-                }
-                let is_console = service.name == "console";
-                if is_console {
-                    if let Some(uptime) = kernel_uptime_seconds() {
-                        println!(
-                            "appliance-init: launching console {:.2}s after kernel boot",
-                            uptime
-                        );
-                    } else {
-                        println!("appliance-init: launching console");
-                    }
-                }
-                match command.spawn() {
-                    Ok(child) => {
-                        if cleanup_network {
-                            service.cleanup_network = false;
-                        }
-                        if !is_console {
-                            println!("appliance-init: started service {}", service.name);
-                        }
-                        service.child_pid = Some(child.id() as i32);
-                        service.started_at = Instant::now();
-                        running += 1;
-                    }
-                    Err(error) => {
-                        eprintln!("appliance-init: start {} failed: {error}", service.name);
-                        service.retry_at = Instant::now()
-                            + Duration::from_secs(service.options.restart_delay.into());
-                    }
-                }
-            }
-        }
-        if running == 0 {
-            thread::sleep(Duration::from_secs(1));
-        } else {
-            thread::sleep(Duration::from_millis(100));
-        }
+        supervision::schedule(&mut services, &mut journal);
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1001,6 +767,7 @@ fn main() {
         .and_then(std::ffi::OsStr::to_str);
     let subcommand = match entry {
         Some("appliance-access") => Some(access::command(&args)),
+        Some("appliance-observe") => Some(observe_cli(&args)),
         Some("appliance-login") => Some(access::login(&args)),
         Some("appliance-session" | "-appliance-session") => Some(access::session()),
         _ => None,
@@ -1008,6 +775,15 @@ fn main() {
     if let Some(result) = subcommand {
         if let Err(error) = result {
             eprintln!("{}: {error}", entry.unwrap());
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let [action, directory] = args.as_slice()
+        && action == "--validate-services"
+    {
+        if let Err(error) = read_service_config(std::path::Path::new(directory)) {
+            eprintln!("invalid guest service configuration: {error}");
             std::process::exit(1);
         }
         return;
@@ -1058,6 +834,19 @@ fn main() {
         "appliance-init: storage setup took {:.2}s",
         storage_started.elapsed().as_secs_f64()
     );
+    let mut journal = journal::Journal::open();
+    journal.event(
+        None,
+        appliance_sdk::observe::Severity::Info,
+        &format!(
+            "Appliance init {VERSION}; persistent storage {}",
+            if STORAGE_MOUNTED.load(Ordering::SeqCst) {
+                "mounted"
+            } else {
+                "unavailable"
+            },
+        ),
+    );
     let mut access = match access::identity(&configured_hostname()).and_then(|spec| {
         fs::write("/proc/sys/kernel/hostname", &spec.hostname)?;
         access::Access::initialize(spec, STORAGE_MOUNTED.load(Ordering::SeqCst))
@@ -1065,6 +854,11 @@ fn main() {
         Ok(access) => Some(access),
         Err(error) => {
             eprintln!("appliance-init: guest access disabled: {error}");
+            journal.event(
+                None,
+                appliance_sdk::observe::Severity::Error,
+                "guest access initialization failed",
+            );
             None
         }
     };
@@ -1083,6 +877,11 @@ fn main() {
             Ok(()) => true,
             Err(e) => {
                 eprintln!("appliance-init: migration failed; entering rescue: {e}");
+                journal.event(
+                    None,
+                    appliance_sdk::observe::Severity::Error,
+                    "migration failed; entering rescue",
+                );
                 false
             }
         }
@@ -1112,31 +911,77 @@ fn main() {
             .map(String::from)
             .to_vec();
         console.options = ServiceOptions::default();
-        console.restart = true;
-        console.configured_restart = true;
+        *console = Service::new(
+            "console",
+            &console.program,
+            std::mem::take(&mut console.args),
+            ServicePolicy::Restart,
+            ServiceOptions::default(),
+        );
     }
     if services.iter().any(|service| service.name == "network") {
         enable_network_reload_signal();
     }
     if STORAGE_MOUNTED.load(Ordering::SeqCst) && migrations_ready && dev_exec::enabled() {
-        let now = Instant::now();
-        services.push(Service {
-            name: "@guest-exec".into(),
-            program: "/init".into(),
-            args: vec![dev_exec::BROKER.into()],
-            restart: false,
-            cleanup_network: false,
-            finished: false,
-            child_pid: None,
-            retry_at: now,
-            options: ServiceOptions::default(),
-            succeeded: false,
-            configured_restart: false,
-            stop_deadline: None,
-            requested_restart: false,
-            stopping_group: None,
-            started_at: now,
-        });
+        services.push(Service::new(
+            "@guest-exec",
+            "/init",
+            vec![dev_exec::BROKER.into()],
+            ServicePolicy::Once,
+            ServiceOptions::default(),
+        ));
     }
-    supervise(services, access);
+    supervise(services, access, journal);
+}
+
+fn observe_cli(args: &[String]) -> std::io::Result<()> {
+    use appliance_sdk::observe::{self, JournalFilter, Severity};
+    match args {
+        [command, system] if command == "metrics" && system == "system" => {
+            println!("{:#?}", observe::system_metrics()?);
+        }
+        [command, kind, service] if command == "metrics" && kind == "service" => {
+            println!("{:#?}", observe::service_metrics(service)?);
+        }
+        [command, options @ ..] if command == "journal" => {
+            let mut filter = JournalFilter::default();
+            let mut pairs = options.chunks_exact(2);
+            let bad = || {
+                std::io::Error::other(
+                    "use --service NAME, --severity info|warn|error, --since UNIX_MS or --limit COUNT",
+                )
+            };
+            for pair in &mut pairs {
+                let [key, value] = pair else { unreachable!() };
+                match key.as_str() {
+                    "--service" => filter.service = Some(value.to_owned()),
+                    "--severity" => {
+                        filter.minimum_severity = Some(Severity::parse(value).ok_or_else(bad)?)
+                    }
+                    "--since" => filter.since_ms = Some(value.parse().map_err(|_| bad())?),
+                    "--limit" => filter.limit = value.parse().map_err(|_| bad())?,
+                    _ => return Err(bad()),
+                }
+            }
+            if !pairs.remainder().is_empty() {
+                return Err(bad());
+            }
+            for record in observe::journal(&filter)? {
+                println!(
+                    "{} {} {} {} {:?}",
+                    record.timestamp_ms,
+                    record.severity.token(),
+                    record.stream.token(),
+                    record.service.as_deref().unwrap_or("-"),
+                    record.message
+                );
+            }
+        }
+        _ => {
+            return Err(std::io::Error::other(
+                "usage: appliance-observe journal [FILTERS] | metrics system | metrics service NAME",
+            ));
+        }
+    }
+    Ok(())
 }

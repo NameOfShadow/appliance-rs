@@ -39,6 +39,7 @@ if ownership.is_file():
         owners[absolute[1:]] = ids
 
 archive = bytearray()
+entry(archive, ".", stat.S_IFDIR | 0o755)
 for path in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
     rel = path.relative_to(root).as_posix()
     metadata = path.lstat()

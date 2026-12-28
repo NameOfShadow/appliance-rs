@@ -34,7 +34,7 @@ ln -s /run/lock "$ROOT/var/lock"
 install -m 0755 "build/cargo/$TARGET/release/appliance-init" "$ROOT/init"
 install -m 0755 "$BUSYBOX" "$ROOT/bin/busybox"
 ln -s ../init "$ROOT/bin/appliance-net"
-for entry in appliance-access appliance-login appliance-session; do
+for entry in appliance-access appliance-login appliance-session appliance-observe; do
   ln -s ../init "$ROOT/bin/$entry"
 done
 # Select links only from the compiled applets, before installing project files.
@@ -80,6 +80,9 @@ if [[ -n "${APPLIANCE_ROOTFS_HOOK:-}" ]]; then
     "$APPLIANCE_ROOTFS_HOOK" "$ROOT"
   fi
 fi
+
+# Validate final service files even when a project uses a legacy rootfs builder.
+"build/cargo/$TARGET/release/appliance-init" --validate-services "$ROOT/etc/appliance"
 
 # Preserve baked defaults for explicit application/config migrations after bind mounts.
 mkdir -p "$ROOT/usr/lib/appliance/defaults"

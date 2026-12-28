@@ -87,6 +87,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .arg("platform")
             .log_file("/var/log/platform.log"),
     );
+    let appliance = appliance
+        .service(
+            ServiceSpec::restart("gate-a", "/usr/bin/appliance-hello")
+                .args(["gate", "a", "b"])
+                .ready_file("/run/gate-a.ready"),
+        )
+        .service(
+            ServiceSpec::restart("gate-b", "/usr/bin/appliance-hello")
+                .args(["gate", "b", "a"])
+                .ready_file("/run/gate-b.ready"),
+        )
+        .service(
+            ServiceSpec::restart("leaf", "/usr/bin/appliance-hello")
+                .arg("leaf")
+                .after("gate-a")
+                .after("gate-b"),
+        )
+        .service(
+            ServiceSpec::restart("health-watch", "/usr/bin/appliance-hello")
+                .arg("bad-health")
+                .ready_file("/run/health.ready")
+                .health_file("/run/health.live", 1)
+                .restart_limit(2)
+                .max_restart_delay(2),
+        );
     let appliance = appliance.migration(
         MigrationSpec::new("state-v1", "/usr/bin/appliance-hello")
             .arg("migrate")
