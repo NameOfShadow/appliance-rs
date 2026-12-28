@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="1036" viewBox="0 0 800 1036" role="img" aria-labelledby="title description">
 <title id="title">Appliance RS release roadmap</title>
-<desc id="description">0.2.x implementation complete, release pending; 0.3 Rust SDK and guest exec in progress; 0.4 lifecycle and updates; 0.5+ performance and bindings; 1.0 stable platform; future Studio independent web interface.</desc>
+<desc id="description">0.2.x implementation complete, release pending; 0.3 passed local acceptance and awaits release; 0.4 lifecycle and updates; 0.5+ performance and bindings; 1.0 stable platform; future Studio independent web interface.</desc>
 <rect width="800" height="1036" rx="14" fill="#222120"/>
 <g font-family="Inter,DejaVu Sans,sans-serif">
  <text x="44" y="62" fill="#F5F5F4" font-size="35" font-weight="700" letter-spacing="-0.8">Project roadmap</text>
@@ -20,7 +20,7 @@
   <circle cx="66" cy="310" r="16" stroke="#A8BFE9" stroke-width="4" fill="#222120"/>
   <circle cx="66" cy="310" r="7" fill="#A8BFE9"/>
   <text x="106" y="305" fill="#F5F5F4" font-size="30" font-weight="700">0.3</text>
-  <text x="106" y="336" fill="#A8BFE9" font-size="20" font-weight="700">RUST SDK (IN PROGRESS)</text>
+  <text x="106" y="336" fill="#A8BFE9" font-size="20" font-weight="700">RELEASE CANDIDATE</text>
   <text x="106" y="370" fill="#ECEAE7" font-size="23">Guest exec, project scaffolding, Rust SDK</text>
   <text x="106" y="401" fill="#B5B4B2" font-size="20">Secure accounts and parallel services</text>
   <path d="M105 420H744" stroke="#454341" stroke-width="1"/>

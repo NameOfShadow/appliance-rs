@@ -10,20 +10,17 @@ It does not claim release publication.
 | Guest identity | Enrollment and login, unauthorized operation rejection, persistent account locks, non-root service identities |
 | Services and observability | Dependency-cycle rejection, parallel startup, readiness, bounded failures/restarts, journal filters and persistence, authorized metrics and reverse shutdown |
 | Targeted VirtualBox candidate workload | Enrollment, exec, wrong-current-password rejection, successful rotation, ordinary boot with serial access disabled, old/new password and data persistence after reboot |
+| Clean Debian 13 VM | Native GCC and musl builds of the firewall kernel and BusyBox, isolated Cargo installation, cached backend, fresh Rust project, doctor, ISO build and export, followed by QEMU authentication, rotation, exec, service, journal, metrics and persistence checks |
+| OVA interoperability | The Debian-built ISO was exported with the CLI on the VirtualBox host. The imported appliance reached its VGA login prompt, shut down via ACPI and left a clean ext4 disk with its startup migration recorded. |
+| Candidate workspace | Format, tests, Clippy, Cargo packaging and isolated CLI installation |
+| Release gates | Local successful-CI selection and retained-artifact checks, exact version and commit checks, and packaged CLI README and tag-pinned link verification |
 
-The earlier QEMU workload used a Debian container and a locally built ISO;
-it does not establish a native clean Debian host build. The VirtualBox
-candidate workload completed in the local working tree. Complete final
-workspace and packaging checks before release.
+The earlier QEMU workload used a Debian container and a locally built ISO.
+The VirtualBox candidate workload completed in the local working tree.
 
 ## Remaining acceptance
 
-- [ ] Clean Debian VM with native host tools: install the matching CLI,
-  build a fresh project, boot it and validate guest features.
-- [ ] Workspace format, tests, Clippy, packaging and release-version checks.
-- [ ] ISO/OVA import/export, persistence and guest access regression as
-  applicable to the final candidate.
-- [ ] Validate release workflow gates and crate README links; no unapproved publication.
+- [ ] Owner review, release and crate publication.
 
 See [release procedure](releasing.md) for reproducible checks and
 [roadmap](roadmap.md) for scope. Historical validation snapshots are retained

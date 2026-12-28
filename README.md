@@ -19,7 +19,7 @@ Appliance RS is a Rust-first toolkit for creating self-contained Linux virtual a
 
 Package network services, storage appliances, internal web applications and dedicated infrastructure products. The toolkit supplies a Linux kernel, configurable BusyBox, Rust init, persistent storage, supervised services and a repeatable image build.
 
-The 0.3 development branch adds modular Rust projects, authenticated guest consoles, development-only command execution and typed runtime observability. Public release and final platform acceptance are pending.
+The 0.3 development branch adds modular Rust projects, authenticated guest consoles, development-only command execution and typed runtime observability. Public release is pending.
 
 ## Quick start
 
@@ -153,7 +153,7 @@ The CLI and build tools run on the host. The generated system runs independently
 
 ## Project status
 
-The 0.3 branch is under final acceptance. The development command channel, modular scaffolding, guest identity, parallel service supervision and observability passed targeted real QEMU workloads in a Debian container. A targeted VirtualBox workload also passed enrollment, development exec, password rotation and reboot persistence. Full clean Debian VM acceptance and final workspace validation remain pending. This is not a production security certification.
+The 0.3 candidate passed native build and runtime acceptance in a clean Debian 13 VM. The packaged CLI created a fresh Rust project, built and exported its ISO, and booted it in QEMU. Guest tests covered authentication, password rotation, development exec, service supervision, journal filters, metrics and reboot persistence. Targeted VirtualBox tests passed enrollment, development exec, password rotation and reboot persistence. The Debian-built ISO also booted after OVA export and VirtualBox import.
 
 ## Contributing
 

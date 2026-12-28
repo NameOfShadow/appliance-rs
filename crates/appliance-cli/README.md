@@ -155,7 +155,7 @@ The cache uses `$XDG_CACHE_HOME/appliance` or `$HOME/.cache/appliance`. Set `APP
 
 [Full roadmap](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/roadmap.md) | [Releases](https://github.com/NameOfShadow/appliance-rs/releases) | [Report an issue](https://github.com/NameOfShadow/appliance-rs/issues)
 
-The 0.3 branch is under final acceptance. The QEMU development command channel, modular scaffolding, guest identity, parallel service supervision and observability passed targeted guest tests. A targeted VirtualBox workload passed enrollment, development exec, password rotation and reboot persistence. Clean Debian VM acceptance and final workspace validation are pending.
+The 0.3 candidate passed native build and runtime acceptance in a clean Debian 13 VM. The isolated Cargo installation passed version, scaffolding, doctor, build, ISO export and QEMU checks. Guest tests covered authentication, password rotation, development exec, service supervision, journals, metrics and reboot persistence. Targeted VirtualBox tests passed enrollment, development exec, password rotation and reboot persistence. The Debian-built ISO also booted after OVA export and VirtualBox import.
 
 ## License
 

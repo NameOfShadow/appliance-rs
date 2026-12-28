@@ -66,12 +66,13 @@ References: [README](https://github.com/NameOfShadow/appliance-rs), [existing ro
 
 - [x] Targeted VirtualBox guest test: incorrect current password rejected, password rotated, old password rejected after reboot and new password accepted.
 - [x] Targeted VirtualBox guest test: enrollment, unprivileged exec, stdout/stderr and exit status, persistent data, and disabled development ports on ordinary boot.
+- [x] Clean Debian 13 VM acceptance with native build tools, isolated Cargo installation, fresh project ISO build and QEMU guest checks.
+- [x] OVA export of the Debian-built ISO, VirtualBox import and boot, ACPI shutdown and ext4 data disk verification.
+- [x] Local release workflow, version and commit gate checks.
+- [x] English project and CLI READMEs, including tag-pinned links verified against local candidate files and the packaged Cargo README.
 
 ### Remaining release gates
 
-- [ ] Complete clean ordinary Debian VM acceptance with native host build tools.
-- [ ] Verify release workflow, version and publication gates without publishing an unapproved release.
-- [ ] Final English project and CLI READMEs with accurate commands, documentation links and release evidence.
 - [ ] Owner review, release and crate publication.
 
 SSH public-key provisioning is optional future work unless a supported guest login mechanism is available. Additional monitoring exports and language bindings remain optional; the local typed metrics and journal interface does not require external collectors.

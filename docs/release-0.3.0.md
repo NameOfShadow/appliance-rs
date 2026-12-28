@@ -1,6 +1,6 @@
 # Appliance RS 0.3.0
 
-Release candidate; final acceptance and publishing are pending.
+Local acceptance passed in a clean Debian 13 VM using native build tools. Owner review and publication are pending.
 
 - Modular Rust project scaffolding and typed system specifications.
 - Authenticated development exec for QEMU and VirtualBox.
