@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="530" viewBox="0 0 360 530" role="img" aria-labelledby="title description">
+  <title id="title">Appliance RS — host to guest</title>
+  <desc id="description">Application project and CLI with verified backend build an ISO or OVA, then boot the independent Linux guest.</desc>
+  <style>
+    .panel{fill:#f6f8fa;stroke:#d0d7de}.text{fill:#24292f;font:600 16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.muted{fill:#57606a;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.section{fill:#57606a;font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:1.6px}.line{fill:none;stroke:#8c959f;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.stack{fill:#fff;stroke:#d0d7de}.artifact{fill:#343941;stroke:#343941}.artifact-text{fill:#fff;font:600 16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.artifact-sub{fill:#e2e4e8;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    @media(prefers-color-scheme:dark){.panel{fill:#161b22;stroke:#30363d}.text{fill:#e6edf3}.muted,.section{fill:#a5adb7}.line{stroke:#8b949e}.stack{fill:#21262d;stroke:#30363d}.artifact{fill:#343941;stroke:#747c85}}
+  </style>
+  <rect x="12" y="8" width="336" height="182" rx="10" class="panel"/>
+  <text x="30" y="32" class="section">HOST</text>
+  <text x="30" y="54" class="text">Build environment</text>
+  <path d="M30 66H330" class="line"/>
+  <text x="180" y="87" text-anchor="middle" class="text">Application project</text>
+  <text x="180" y="104" text-anchor="middle" class="muted">Rust spec, binaries and assets</text>
+  <path class="line" d="M180 110v15m-4-4 4 4 4-4"/>
+  <rect x="30" y="132" width="300" height="45" rx="6" class="stack"/>
+  <text x="180" y="151" text-anchor="middle" class="text">appliance CLI</text>
+  <text x="180" y="168" text-anchor="middle" class="muted">Build tools + verified backend</text>
+  <path class="line" d="M180 190v21m-5-5 5 5 5-5"/>
+  <rect x="90" y="219" width="180" height="58" rx="8" class="artifact"/>
+  <text x="180" y="242" class="artifact-text" text-anchor="middle">ISO / OVA</text>
+  <text x="180" y="259" class="artifact-sub" text-anchor="middle">Bootable image</text>
+  <path class="line" d="M180 277v21m-5-5 5 5 5-5"/>
+  <rect x="12" y="306" width="336" height="216" rx="10" class="panel"/>
+  <text x="30" y="330" class="section">GUEST</text>
+  <text x="30" y="351" class="text">Linux appliance</text>
+  <path class="line" d="M30 363h300"/>
+  <rect x="30" y="375" width="300" height="43" rx="6" class="stack"/>
+  <rect x="30" y="422" width="300" height="43" rx="6" class="stack"/>
+  <rect x="30" y="469" width="300" height="43" rx="6" class="stack"/>
+  <text x="180" y="392" class="text" text-anchor="middle">Application services</text>
+  <text x="180" y="408" class="muted" text-anchor="middle">Your product</text>
+  <text x="180" y="439" class="text" text-anchor="middle">Rust init + BusyBox</text>
+  <text x="180" y="455" class="muted" text-anchor="middle">Runtime &amp; supervision</text>
+  <text x="180" y="486" class="text" text-anchor="middle">Linux kernel</text>
+  <text x="180" y="502" class="muted" text-anchor="middle">Guest operating system</text>
+</svg>

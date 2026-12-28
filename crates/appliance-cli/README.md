@@ -2,10 +2,11 @@
 
 # Appliance CLI
 
-**From a Rust project to a bootable Linux appliance.**
+**Create, build and run Linux appliances from your terminal.**
 
 [![crates.io](https://img.shields.io/crates/v/appliance-cli?style=flat-square&logo=rust)](https://crates.io/crates/appliance-cli)
 [![Downloads](https://img.shields.io/crates/d/appliance-cli?style=flat-square)](https://crates.io/crates/appliance-cli)
+[![CI](https://github.com/NameOfShadow/appliance-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NameOfShadow/appliance-rs/actions/workflows/ci.yml)
 [![GitHub release](https://img.shields.io/github/v/release/NameOfShadow/appliance-rs?style=flat-square)](https://github.com/NameOfShadow/appliance-rs/releases)
 [![License](https://img.shields.io/crates/l/appliance-cli?style=flat-square)](https://github.com/NameOfShadow/appliance-rs/blob/main/LICENSE)
 
@@ -13,15 +14,7 @@
 
 </div>
 
-The official host CLI for [Appliance RS](https://github.com/NameOfShadow/appliance-rs). Create an independent project, compose its Linux system with the Rust SDK, build an ISO or OVA, and run it in a virtual machine.
-
-## Built for appliance development
-
-- **Independent projects.** Work in your own repository, not a platform checkout.
-- **Reproducible backends.** Pin the backend version and checksum; cache verified release artifacts locally.
-- **Native Linux builds.** Use standard tools with actionable dependency checks, without requiring Nix.
-- **One system specification.** Package Rust programs, compatible binaries, assets, networking, storage and startup services.
-- **Development workflow.** Build, boot and diagnose the guest from the same CLI.
+The official host CLI for [Appliance RS](https://github.com/NameOfShadow/appliance-rs). Scaffold independent Rust projects, build bootable Linux images and test them in QEMU or VirtualBox — all with a single command-line tool.
 
 ## Install
 
@@ -32,13 +25,15 @@ appliance --version
 
 The Cargo package is `appliance-cli`; the installed executable is `appliance`.
 
-**Requirements:** Linux x86_64, Rust/Cargo and image-building tools. The doctor command checks the dependencies needed by the selected format and VM provider.
+**Host requirements:** Linux x86_64, Rust/Cargo and standard image-building tools. Nix is optional. Use `appliance doctor` to check dependencies for the selected image format and VM provider.
 
-The public package is the currently published version. Examples for the new project structure and guest exec below target the 0.3 development branch and require its matching CLI and backend. From a prepared platform checkout, use `cargo install --path crates/appliance-cli --locked` and select the matching prepared source backend or an installed verified archive.
+> **Version note:** The public package installs the currently published CLI. The examples below use 0.3.0 and require its matching CLI and verified backend. The CI badge tracks the public `main` branch.
+
+From a prepared 0.3 platform checkout, install the development CLI with `cargo install --path crates/appliance-cli --locked` and select the matching prepared source backend or an installed verified archive. See [backend cache](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/backend-cache.md).
 
 ## Quick start
 
-Create a project, build an ISO and boot it with QEMU.
+Create a project, validate the host, build an ISO and boot the guest with QEMU.
 
 ~~~sh
 appliance new my-app
@@ -48,19 +43,27 @@ appliance build
 appliance run --provider qemu --enroll admin
 ~~~
 
-The first build prepares the matching backend and SDK. Complete enrollment in the trusted guest console; later boots use `appliance run --provider qemu`. The exported image runs independently of the host.
+Complete enrollment in the trusted guest console. Subsequent boots use `appliance run --provider qemu`. The built appliance runs independently of the host CLI and SDK.
 
-| Output | Command |
-| --- | --- |
-| ISO | `appliance build --format iso` |
-| OVA | `appliance build --format ova` |
-| Both | `appliance build --format both` |
+## Choose your build output
 
-OVA export requires VirtualBox's VBoxManage and disk image tools. Build artifacts live in `.appliance/`. Export a previously built image with `appliance export candidate.ova`.
+| Output | Command | Purpose |
+| --- | --- | --- |
+| ISO | `appliance build --format iso` | Bootable image |
+| OVA | `appliance build --format ova` | VirtualBox appliance export |
+| Both | `appliance build --format both` | Produce both artifacts in one build |
+
+Artifacts are stored in `.appliance/`. OVA export requires VirtualBox's VBoxManage and disk image tools. To export from the previous build without recompiling the project:
+
+~~~sh
+appliance export candidate.ova
+~~~
+
+Run `appliance doctor --format both --provider virtualbox` to check the tools required for that workflow.
 
 ## Build your application
 
-Add a command and a service without creating a large template project:
+Add a custom command and a startup service:
 
 ~~~sh
 appliance add command status
@@ -80,17 +83,17 @@ my-app/
         └── implementation.rs
 ~~~
 
-The CLI creates the sources and prints the required Cargo and SDK registrations. Define service dependencies, users, network, storage and assets in the Rust system specification. Existing sources are preserved.
+The CLI scaffolds the sources and prints the required Cargo and SDK registrations. Define service dependencies, users, network, storage and assets in the Rust system specification. Existing sources are preserved.
 
-## Development guest
+## Develop inside the guest
 
-Start the guest with development exec explicitly enabled:
+For short development diagnostics, start a guest with the command channel explicitly enabled:
 
 ~~~sh
 appliance run --provider qemu --dev-exec
 ~~~
 
-Use a second terminal in the project:
+From a second terminal in the same project:
 
 ~~~sh
 appliance exec -- mkdir -p /data/test
@@ -98,15 +101,9 @@ appliance exec -- ls -la /data
 appliance exec --timeout 5 -- id
 ~~~
 
-The development channel passes arguments directly, runs with an unprivileged guest identity and returns stdout, stderr and the exit status. It is not enabled on normal boots and is not a production remote shell.
+The development channel passes arguments directly, runs with an unprivileged guest identity and returns stdout, stderr and the exit status. It is absent on normal boots and is not a production remote shell. VirtualBox supports the same opt-in workflow.
 
-For secure initial console setup, start a QEMU guest with an enrollment account:
-
-~~~sh
-appliance run --provider qemu --enroll admin
-~~~
-
-Once enrolled, authorized users can inspect the guest's journal and metrics using the guest SDK and observability utility. See the [guest access guide](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/guest-access.md) for security and enrollment details.
+For regular administration, enroll a user through the trusted guest console. Authorized users can inspect guest metrics and journals using the runtime SDK and observability utility.
 
 ## Commands
 
@@ -122,40 +119,69 @@ Once enrolled, authorized users can inspect the guest's journal and metrics usin
 | `appliance run` | Boot a development VM |
 | `appliance exec -- COMMAND` | Execute a command inside an opted-in guest |
 | `appliance backend list` | Inspect cached backends |
+| `appliance backend install FILE --sha256 HASH` | Install a verified backend archive |
 
-Run `appliance --help` or the command's help option for flags and the exact options supported by your installed version.
+For the flags supported by your installed version, run:
+
+~~~sh
+appliance --help
+appliance build --help
+appliance run --help
+~~~
 
 ## Backend and cache
 
-Artifacts are downloaded from the platform release and verified against their SHA-256 checksum. Subsequent projects reuse the local cache.
+Projects pin the platform version and backend checksum. Release artifacts are verified against their SHA-256 checksum, then reused from a local cache.
 
 ~~~sh
 appliance backend list
 appliance backend install /path/to/backend.tar.gz --sha256 HASH
 ~~~
 
-The cache uses `$XDG_CACHE_HOME/appliance` or `$HOME/.cache/appliance`. Set `APPLIANCE_CACHE_DIR` to choose another location. Commit the generated backend pins alongside your project sources. Restore the SDK link with `appliance prepare` after cloning or moving a project.
+Replace `HASH` with the trusted digest for that archive. The cache uses `$XDG_CACHE_HOME/appliance` or `$HOME/.cache/appliance`; set `APPLIANCE_CACHE_DIR` to use a different location. Commit the generated backend pins alongside your project sources.
+
+After cloning or moving a project, restore its SDK link with:
+
+~~~sh
+appliance prepare
+~~~
+
+## Troubleshooting
+
+Start with `appliance doctor` and choose the format and provider that match your workflow. In the diagnostic output, `MISSING` means a required tool is absent; `WARN` identifies optional tools or fallback paths.
+
+For example, the CLI guide shows these checks from a real Debian 13 host validation:
+
+~~~text
+Host
+  OK       Debian GNU/Linux 13 (trixie) / x86_64
+Image tools
+  OK       grub-mkrescue
+  OK       xorriso
+  OK       mcopy
+  OK       mformat
+~~~
+
+This is an excerpt, not a complete list of dependencies. See the [CLI guide](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/cli.md) for host setup and diagnostics. Include the CLI and backend versions, host environment, command and relevant output when [reporting an issue](https://github.com/NameOfShadow/appliance-rs/issues).
 
 ## Documentation
 
 | Guide | Purpose |
 | --- | --- |
-| [Appliance RS](https://github.com/NameOfShadow/appliance-rs) | Project overview |
+| [Appliance RS](https://github.com/NameOfShadow/appliance-rs) | Platform overview and architecture |
 | [CLI reference](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/cli.md) | Commands and host requirements |
 | [Runtime SDK](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/runtime-sdk.md) | Guest services, control and metrics |
 | [Development exec](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/development-exec.md) | Development-only command channel |
 | [Guest access](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/guest-access.md) | Accounts, enrollment and permissions |
 | [Backend cache](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/backend-cache.md) | Verification and offline builds |
 
-## Roadmap
+## Project status
 
-<div align="center">
-<img src="https://raw.githubusercontent.com/NameOfShadow/appliance-rs/v0.3.0/docs/assets/roadmap.svg" alt="Project roadmap" width="680">
-</div>
+Version 0.3.0 passed native build and runtime acceptance in a clean Debian 13 VM, including isolated Cargo installation, project scaffolding, doctor checks, ISO build and export, QEMU guest authentication, development exec, service supervision, journals, metrics and reboot persistence. Targeted VirtualBox enrollment, development exec, password rotation and reboot persistence tests also passed, as did OVA export and import boot.
 
-[Full roadmap](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/roadmap.md) | [Releases](https://github.com/NameOfShadow/appliance-rs/releases) | [Report an issue](https://github.com/NameOfShadow/appliance-rs/issues)
+These are targeted acceptance results; see the project roadmap for release status.
 
-The 0.3 candidate passed native build and runtime acceptance in a clean Debian 13 VM. The isolated Cargo installation passed version, scaffolding, doctor, build, ISO export and QEMU checks. Guest tests covered authentication, password rotation, development exec, service supervision, journals, metrics and reboot persistence. Targeted VirtualBox tests passed enrollment, development exec, password rotation and reboot persistence. The Debian-built ISO also booted after OVA export and VirtualBox import.
+[Project roadmap](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/roadmap.md) | [Releases](https://github.com/NameOfShadow/appliance-rs/releases) | [Report an issue](https://github.com/NameOfShadow/appliance-rs/issues)
 
 ## License
 

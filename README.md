@@ -1,46 +1,63 @@
 <div align="center">
 
-<img src="docs/assets/appliance-banner.png" alt="appliance" width="100%">
+<img src="docs/assets/appliance-banner.png" alt="Appliance RS" width="100%">
 
-**Build your own Linux appliance.**
+**From Rust application to a bootable Linux appliance.**
 
 [![crates.io](https://img.shields.io/crates/v/appliance-cli?style=flat-square)](https://crates.io/crates/appliance-cli)
+[![CI](https://github.com/NameOfShadow/appliance-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NameOfShadow/appliance-rs/actions/workflows/ci.yml)
 [![GitHub release](https://img.shields.io/github/v/release/NameOfShadow/appliance-rs?style=flat-square)](https://github.com/NameOfShadow/appliance-rs/releases)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Linux](https://img.shields.io/badge/host-Linux%20x86__64-444?style=flat-square&logo=linux)](#requirements)
+[![License](https://img.shields.io/badge/license-MIT-444?style=flat-square)](LICENSE)
 
-[Quick start](#quick-start) | [Architecture](#architecture) | [Documentation](#documentation) | [Roadmap](#roadmap)
+[Quick start](#quick-start) | [Rust SDK](#define-your-system-in-rust) | [Architecture](#architecture) | [Documentation](#documentation) | [Roadmap](#roadmap)
 
 </div>
 
-Appliance RS is a Rust-first toolkit for creating self-contained Linux virtual appliances. Write your application, describe the system it needs, and build a bootable appliance without maintaining a Linux distribution.
+Appliance RS is a Rust-first toolkit for building self-contained Linux virtual appliances from independent application projects. Define your system in Rust, package it as a bootable ISO or OVA, and run it without maintaining your own Linux distribution.
 
-## What you can build
+Build network services, storage appliances, internal web applications and dedicated infrastructure products. Focus on the application; Appliance RS provides the operating system and runtime.
 
-Package network services, storage appliances, internal web applications and dedicated infrastructure products. The toolkit supplies a Linux kernel, configurable BusyBox, Rust init, persistent storage, supervised services and a repeatable image build.
+## Why Appliance RS?
 
-The 0.3 development branch adds modular Rust projects, authenticated guest consoles, development-only command execution and typed runtime observability. Public release is pending.
+- **Rust-first system specification.** Configure users, networking, storage, binaries, assets and services in one typed Rust SDK.
+- **Independent projects.** Develop in your own repository, with version-pinned, checksum-verified backends and a reusable local cache.
+- **Bootable deliverables.** Build native Linux images, export ISO or OVA and boot them in QEMU or VirtualBox.
+- **Managed runtime.** Linux, configurable BusyBox and Rust init provide service dependencies, readiness checks, restart policies and persistent storage.
+- **Secure guest access.** Authenticated consoles, explicit administrator enrollment, locked root and local peer-authorized management.
+- **Developer tools.** Scaffold Rust components, diagnose guest issues through an opt-in command channel and read typed metrics and journals.
+
+**When to choose it:** use Appliance RS when your deliverable should be a complete bootable system, not just an application package. A container workflow remains a better fit when the application is meant to run on an existing container host; a general-purpose Linux image is better when you want to assemble and maintain the operating system yourself.
+
+> **Version note:** The examples below use 0.3.0 and require its matching CLI and verified backend. The CI badge tracks the public `main` branch.
 
 ## Quick start
 
 ### Requirements
 
 - Linux x86_64 host with Rust and Cargo.
-- Standard image-building tools, checked by appliance doctor.
+- Standard image-building tools, checked by `appliance doctor`.
 - QEMU for VM testing; VirtualBox for OVA export and VirtualBox workflows.
 
 ### Install
+
+To install the currently published CLI:
 
 ~~~sh
 cargo install appliance-cli --locked
 appliance --version
 ~~~
 
-This installs the published CLI. The examples below target the 0.3 development branch; use its matching development CLI and prepared backend until 0.3 is published.
+For the 0.3.0 examples, install the matching CLI from a prepared platform checkout and set `APPLIANCE_BACKEND` to that checkout, or use its verified backend archive.
 
-From a prepared platform checkout, install the development CLI with `cargo install --path crates/appliance-cli --locked` and set `APPLIANCE_BACKEND` to that checkout or use its verified backend archive. See [backend cache](docs/backend-cache.md).
+~~~sh
+cargo install --path crates/appliance-cli --locked
+~~~
 
-### Create and build
+See [backend cache](docs/backend-cache.md) for backend preparation.
+
+### Create, build and run
 
 ~~~sh
 appliance new edge
@@ -50,18 +67,62 @@ appliance build
 appliance run --provider qemu --enroll admin
 ~~~
 
-Complete the initial administrator enrollment in the trusted guest console. Later boots use `appliance run --provider qemu`. Use `appliance build --format both` to produce ISO and OVA outputs when the required export tools are available. Artifacts live in `.appliance/`.
+Complete the initial administrator enrollment in the trusted guest console. Later boots use `appliance run --provider qemu`.
+
+Build outputs are stored in `.appliance/`. Use the format flag to select the artifact you need:
+
+| Artifact | Build command |
+| --- | --- |
+| ISO | `appliance build --format iso` |
+| OVA | `appliance build --format ova` |
+| Both | `appliance build --format both` |
+
+OVA export requires the corresponding host tools.
+
+## Define your system in Rust
+
+An appliance is more than a binary. Describe how it starts, where its data lives, and what must be ready before a service runs.
+
+~~~rust
+use appliance_sdk::prelude::*;
+
+let app = ApplianceSpec::new("edge")
+    .source_root(env!("CARGO_MANIFEST_DIR"))
+    .persistent_directory("/opt/edge/state")
+    .service(ServiceSpec::once("prepare", "/usr/bin/prepare"))
+    .service(
+        ServiceSpec::restart("worker", "/usr/bin/worker")
+            .after("prepare")
+            .ready_file("/run/worker.ready")
+            .readiness_timeout(30)
+            .restart_delay(2)
+            .user(65534, 65534),
+    );
+~~~
+
+This specification starts the preparation task before the worker, supervises the worker, checks its readiness and persists application state. It assumes the two executables are already packaged in the image and the worker creates its readiness file. This is a specification excerpt, not a complete standalone project.
+
+See the [Runtime SDK guide](docs/runtime-sdk.md) for the full service lifecycle and configuration options.
+
+## Architecture
+
+<div align="center">
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/architecture-mobile.svg">
+  <img src="docs/assets/architecture.svg" alt="Host build environment creates a bootable ISO or OVA, which runs independently in a Linux guest" width="760">
+</picture>
+</div>
+
+The host builds the image; the guest runs it independently. The generated appliance does not require the host SDK or build dependencies.
 
 ## Projects and components
 
-The Rust system specification is the entry point for configuring the guest. Keep the project small and add modules as the application grows.
+Start with a small Rust project and grow it by adding commands and services as needed.
 
 ~~~sh
 appliance add command status
 appliance add service worker --layout module
 ~~~
-
-The CLI creates the component source files and prints the registrations to add to your Cargo configuration and system specification. It preserves existing files.
 
 ~~~text
 edge/
@@ -76,9 +137,11 @@ edge/
         └── implementation.rs
 ~~~
 
+`system.rs` is the entry point for the system specification. The CLI scaffolds component sources, prints the required Cargo and SDK registrations, and preserves existing files.
+
 ## Guest development
 
-To execute short development diagnostics without opening a guest console, opt in explicitly:
+Start a development VM with the command channel explicitly enabled:
 
 ~~~sh
 appliance run --provider qemu --dev-exec
@@ -92,13 +155,11 @@ appliance exec -- ls -la /data
 appliance exec --timeout 5 -- id
 ~~~
 
-The development channel runs as an unprivileged user, passes arguments directly, returns stdout, stderr and the exit status, and is absent on normal boots. VirtualBox supports the same opt-in workflow. See [development exec](docs/development-exec.md) for provider-specific options, its trust boundary and resource limits.
+The channel runs with an unprivileged user, passes arguments directly, and returns stdout, stderr and the exit status. It is absent on normal boots and is not a production remote shell. VirtualBox supports the same opt-in workflow. See [development exec](docs/development-exec.md) for the trust boundary, resource limits and provider-specific options.
 
 ## Runtime
 
-The system specification describes applications, users, network, storage and services. The Rust init process starts independent services concurrently, waits for declared readiness, handles bounded retries and stops services in dependency order.
-
-Guest consoles require authentication. Initial administrators are enrolled explicitly; root is locked by default. Users can change their passwords through the authenticated guest console. Local control and observability use kernel peer authorization.
+The Rust init runtime starts independent services concurrently, waits for declared readiness, handles bounded retries and stops services in dependency order. Guest users can change their passwords through the authenticated console; local management uses kernel peer authorization.
 
 Inside an enrolled administrator's guest session:
 
@@ -108,14 +169,6 @@ appliance-observe metrics service worker
 ~~~
 
 The SDK provides typed system and service snapshots and a bounded journal with severity, time and service filters. External monitoring collectors are optional, not part of the base image.
-
-## Architecture
-
-<p align="center">
-  <img src="docs/assets/architecture.svg" alt="Application project to CLI and verified backend, then bootable ISO or OVA, then Linux appliance with Rust init and services" width="460">
-</p>
-
-The CLI and build tools run on the host. The generated system runs independently in the guest; the host SDK and build dependencies are not required there.
 
 ## Documentation
 
@@ -142,11 +195,22 @@ The CLI and build tools run on the host. The generated system runs independently
 
 ## Project status
 
-The 0.3 candidate passed native build and runtime acceptance in a clean Debian 13 VM. The packaged CLI created a fresh Rust project, built and exported its ISO, and booted it in QEMU. Guest tests covered authentication, password rotation, development exec, service supervision, journal filters, metrics and reboot persistence. Targeted VirtualBox tests passed enrollment, development exec, password rotation and reboot persistence. The Debian-built ISO also booted after OVA export and VirtualBox import.
+Version 0.3.0 passed native build and runtime acceptance in a clean Debian 13 VM.
+
+| Verified area | Acceptance coverage |
+| --- | --- |
+| Packaged CLI | Fresh Rust project, native image build and ISO export |
+| QEMU | Boot, authentication, password rotation, development exec, service supervision, journal filters, metrics and reboot persistence |
+| VirtualBox | Targeted enrollment, development exec, password rotation and reboot persistence |
+| OVA | Debian-built ISO exported as OVA and booted after VirtualBox import |
+
+These are targeted acceptance results, not an exhaustive compatibility guarantee.
 
 ## Contributing
 
 Issues, reproducible bug reports, documentation improvements and focused pull requests are welcome. Include the CLI and backend versions, host environment, command, expected behavior and relevant output.
+
+[Report an issue](https://github.com/NameOfShadow/appliance-rs/issues)
 
 ## License
 
