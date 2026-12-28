@@ -23,14 +23,20 @@ use the normal run command.
 
 Enrollment accepts an unenrolled administrator or login account declared in
 the image. Service accounts have locked credentials. The kernel argument
-carries the account name, and the console reads the password. Password
-rotation remains pending. A rotation flow should verify the current
-password over an echo-disabled console and use the same atomic credential
-store, preserving the account's lock state. Provisioned SSH keys require
-a guest login mechanism that authenticates them. The current console uses
-BusyBox password authentication. A VirtualBox enrollment
-would use `appliance.enroll=admin` on a trusted guest boot entry. This path
-still needs VirtualBox acceptance testing.
+carries the account name, and the console reads the password.
+
+For VirtualBox, `appliance run --provider virtualbox --enroll admin` presents
+enrollment in the VM window. With `--headless`, attach to the path printed as
+`Console` from another host terminal, for example with
+`socat -,rawer,echo=0 UNIX-CONNECT:.appliance/virtualbox-access/console.sock`.
+The enrollment image requires `xorriso`.
+
+Run `appliance-access passwd` from an active guest login to change that
+account's password. The guest verifies the current password and saves the
+replacement to the same durable credential store. Password input stays
+within the guest terminal and authenticated local socket. Provisioned SSH
+keys need a guest login mechanism that verifies them. The supported guest
+console uses BusyBox password authentication.
 
 ## Declare identities
 

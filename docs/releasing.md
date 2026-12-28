@@ -1,14 +1,17 @@
-# Building and releasing appliance-rs 0.2.2
+# Building and releasing Appliance RS
 
 Use a clean committed checkout of NameOfShadow/appliance-rs. Match CLI, SDK,
 init, workspace lockfile, example SDK locks and the runtime-check platform.
-Write `docs/release-0.2.2.md` before tagging. Preserve historical tags and
-published assets. Use a new version for changes to any published package.
+Write `docs/release-<version>.md` before tagging. For 0.3.0, complete the
+version bump across the workspace, lockfiles and examples first. Preserve
+historical tags and published assets. Use a new version for changes to any
+published package.
 
 ## Local checks and full Linux build
 
 ```sh
-python3 tools/check-version.py --tag v0.2.2
+version=$(python3 tools/check-version.py)
+python3 tools/check-version.py --tag "v$version"
 ./scripts/dev/check.sh
 ./scripts/dev/check-cargo-install.sh
 ```
@@ -23,10 +26,10 @@ sudo apt-get install -y build-essential musl-tools flex bison bc libelf-dev \
 rustup show active-toolchain
 rustup component add rust-docs
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.2.2
+  ./scripts/build/release.sh --tag "v$version"
 ```
 
-The script refuses to overwrite `dist/releases/0.2.2`. Move a previous build
+The script refuses to overwrite `dist/releases/<version>`. Move a previous build
 aside first. It rejects changed upstream inputs. Record kernel modifications
 in source recipes. BusyBox uses `make headers_install` and rsync to export
 pinned Linux UAPI headers to `build/linux-uapi/`. The compiler uses
@@ -40,8 +43,9 @@ tar -xzf appliance-rs-sources.tar.gz
 cd appliance-rs-sources/appliance-rs
 mkdir -p build
 cp ../upstream/* build/
+version=$(python3 tools/check-version.py)
 APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
-  ./scripts/build/release.sh --tag v0.2.2
+  ./scripts/build/release.sh --tag "v$version"
 ```
 
 ## CI and acceptance
@@ -55,6 +59,9 @@ workload across the profiles to check networking, service behavior, storage,
 migrations and shutdown. Download the exact commit's validated artifacts and
 run `sha256sum --check SHA256SUMS` in the asset directory.
 
+Before approving 0.3, run a native build and fresh workload on ordinary Debian.
+A Debian container running a NixOS-built ISO is not a clean Debian host build.
+
 For VM changes, test a fresh project with an isolated cache and VM. Boot the
 ISO in VirtualBox, write a marker to `/data`, run `appliance stop --timeout 20`
 and verify ACPI shutdown without forced power-off. Restart, recreate with
@@ -65,21 +72,24 @@ source coverage and the absence of credentials, VM disks and local files.
 
 ## Publication
 
-After the exact commit passes acceptance and the tag is available, run:
+After confirming the intended version, acceptance and explicit release approval, run:
 
 ```sh
-git tag -a v0.2.2 -m "appliance-rs 0.2.2"
-git push origin v0.2.2
+version=$(python3 tools/check-version.py)
+git tag -a "v$version" -m "appliance-rs $version"
+git push origin "v$version"
 ```
 
-The release workflow waits for an active CI run and reuses successful
-artifacts for the same commit. A missing reusable artifact can trigger a new
-build. A failed CI run blocks publication. The job validates checksums,
-version and commit before creating the release or updating an unpublished
-draft. It refuses to replace public assets. Do not publish a draft manually
-while the workflow runs. For a changed candidate use a separate project,
+A version-tag push starts the release workflow. It waits for active main CI
+and requires a retained successful artifact for the exact tagged commit.
+Missing, expired or failed CI blocks publication. Run main CI before tagging
+and keep its artifact available. The job verifies the event commit, tag
+version, asset checksums and manifest before publishing to GitHub. Afterward
+the crate job verifies the anonymous backend download and publishes through
+the existing crates.io Trusted Publisher. Retry a failed crate job on the
+original tag run. Leave unpublished drafts under workflow control. For a changed candidate use a separate project,
 cache and VM to avoid stale pins. After publication run
-`./scripts/dev/check-standalone.sh 0.2.2` and follow the [crate guide](crates-io.md).
+`./scripts/dev/check-standalone.sh "$version"` and follow the [crate guide](crates-io.md).
 
 ## Assets
 
@@ -96,5 +106,4 @@ cache and VM to avoid stale pins. After publication run
 
 GitHub's automatic source archives omit upstream Linux and BusyBox sources.
 Use the dedicated source bundle. Application authors build their own ISO.
-See [historical checks](validation-2026-12-27.md), [0.1.0](validation-0.1.0.md)
-and [0.1.1](validation-0.1.1.md).
+See [validation and release gates](validation.md) and [CHANGELOG](../CHANGELOG.md). Historical candidate reports remain in Git history.

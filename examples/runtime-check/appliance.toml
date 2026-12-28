@@ -1,6 +1,6 @@
 format = 1
 name = "runtime-check"
-platform = "0.2.2"
+platform = "0.3.0"
 backend = "../.."
 builder = "build-spec"
 binaries = "appliance-hello"

@@ -1,6 +1,9 @@
 //! Versioned guest-local access operations. The server authorizes kernel peer credentials.
 use crate::{AccountRole, control, identity::valid_account_name};
-use std::{io, time::Duration};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Caller {
@@ -89,4 +92,32 @@ pub fn poweroff() -> io::Result<()> {
         return Err(invalid_reply());
     }
     Ok(())
+}
+
+pub const PASSWORD_HEADER: &[u8] = b"v1 password\n";
+pub const MAX_PASSWORD: usize = 128;
+
+/// Replace the enrolled credential of the current Unix peer after verifying
+/// its current password. Keep both byte slices private and clear them after use.
+pub fn rotate_password(current: &[u8], replacement: &[u8]) -> io::Result<()> {
+    if !valid_password(current) || !valid_password(replacement) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "use 14 to 128 printable ASCII characters",
+        ));
+    }
+    let mut socket = control::connect(Duration::from_secs(20))?;
+    socket.write_all(PASSWORD_HEADER)?;
+    socket.write_all(&[current.len() as u8, replacement.len() as u8])?;
+    socket.write_all(current)?;
+    socket.write_all(replacement)?;
+    if control::reply(socket)?.trim() != "OK v1 accepted" {
+        return Err(invalid_reply());
+    }
+    Ok(())
+}
+
+pub fn valid_password(password: &[u8]) -> bool {
+    (14..=MAX_PASSWORD).contains(&password.len())
+        && password.iter().all(|byte| (b' '..=b'~').contains(byte))
 }

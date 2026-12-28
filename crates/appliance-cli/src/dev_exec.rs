@@ -11,7 +11,7 @@ use std::{
             net::UnixStream,
         },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -44,13 +44,30 @@ impl Drop for Endpoint {
 }
 
 fn connect(project: &Project) -> Result<(File, UnixStream)> {
+    let out = project.output();
+    let qemu = out.join(DIRECTORY);
+    let virtualbox = out.join(super::virtualbox::ACCESS_DIRECTORY);
+    let qemu_exists = qemu.join(SOCKET).symlink_metadata().is_ok();
+    let vbox_exists = virtualbox.join(SOCKET).symlink_metadata().is_ok();
+    match (qemu_exists, vbox_exists) {
+        (true, true) => Err(
+            "both providers have a guest exec endpoint; stop one VM before using appliance exec"
+                .into(),
+        ),
+        (true, false) => connect_endpoint(&qemu),
+        (false, true) => connect_endpoint(&virtualbox),
+        (false, false) => Err(
+            "guest exec endpoint unavailable; start this project with appliance run --dev-exec"
+                .into(),
+        ),
+    }
+}
+
+fn connect_endpoint(path: &Path) -> Result<(File, UnixStream)> {
     let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(project.output().join(DIRECTORY))
-        .map_err(|e| {
-            format!("guest exec endpoint unavailable: {e}. Start this project with appliance run --provider qemu --dev-exec")
-        })?;
+        .open(path)?;
     let owner = unsafe { libc::geteuid() };
     let metadata = directory.metadata()?;
     if metadata.uid() != owner || metadata.mode() & 0o777 != 0o700 {

@@ -4,17 +4,19 @@ Build an independent Linux x86_64 project on a Linux x86_64 host. See
 [host setup](../README.md#requirements) for the required tools.
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.2 --locked appliance-cli
+cargo install appliance-cli --locked
 appliance --version
 appliance new my-app
 cd my-app
 appliance doctor --build
 appliance build
-appliance run
+appliance run --provider qemu --enroll admin
 ```
 
-For the crates.io package use `cargo install appliance-cli --version 0.2.2`.
-In a platform checkout use `cargo install --path crates/appliance-cli`.
+The 0.3 examples require a matching CLI and backend. For a development checkout,
+use `cargo install --path crates/appliance-cli --locked` from its root and a
+prepared source backend. See [backend cache](backend-cache.md) for local and
+offline workflows.
 The root `./appliance` launcher also exposes checkout maintenance commands.
 For publication see the [crate guide](crates-io.md).
 
@@ -161,9 +163,9 @@ time remaining. It verifies SHA-256 before unpacking, prints the cache
 location and reports a cache hit on reuse. A terminal displays live updates.
 Pipes and CI logs get a plain summary. Set `NO_COLOR=1` to disable color.
 
-Projects pin their platform version and backend checksum. For a 0.2.0
-project, keep the matching CLI or port your code and settings into a fresh
-0.2.2 project. Preserve any persistent data separately.
+Projects pin their platform version and backend checksum. Keep a matching CLI
+for existing projects or migrate your code and settings into a fresh project.
+Legacy format-1 build specs are supported; preserve persistent data separately.
 
 The first `appliance new` fetches `backend.sha256` and `backend.tar.gz` from
 the matching GitHub release. The cache lives under `$XDG_CACHE_HOME/appliance`
@@ -224,9 +226,12 @@ for up to ten seconds. `appliance stop --force` powers off immediately.
 `.appliance/qemu-data.raw`. Set `QEMU` to select its executable. The CLI's
 stop and remove commands manage VirtualBox only.
 
-Start QEMU with `appliance run --provider qemu --dev-exec` to opt in to
-`appliance exec -- COMMAND [ARG ...]` from the same project. See the
-[development exec guide](development-exec.md) for access and process limits.
+Start QEMU or VirtualBox with `appliance run --provider qemu --dev-exec` or
+`appliance run --provider virtualbox --dev-exec` to opt in to
+`appliance exec -- COMMAND [ARG ...]` from the same project. VirtualBox access
+boot options require xorriso. See the [development exec guide](development-exec.md)
+for access and process limits and the [guest access guide](guest-access.md)
+for secure enrollment and password rotation.
 
 ## Local releases and signatures
 

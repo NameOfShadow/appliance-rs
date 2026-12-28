@@ -7,6 +7,7 @@ mod host;
 mod image;
 mod scaffold;
 mod ui;
+mod virtualbox;
 use host::{Format, Options};
 mod cache;
 mod export;
@@ -585,7 +586,7 @@ impl Drop for Lock {
         let _ = fs::remove_file(&self.0);
     }
 }
-fn vm(p: &Project, action: &str, recreate: bool) -> Result<()> {
+fn vm_configure(p: &Project, action: &str, recreate: bool, no_start: bool) -> Result<()> {
     let os = p.backend()?;
     let out = p.output();
     let name = p.get("name")?;
@@ -617,9 +618,15 @@ fn vm(p: &Project, action: &str, recreate: bool) -> Result<()> {
                 .success()
         {
             ensure_owned_vm(p)?;
+            if no_start {
+                return Ok(());
+            }
             return run(Command::new("VBoxManage").args(["startvm", name, "--type", "gui"]));
         }
         c.args(["--name", name]);
+        if no_start {
+            c.arg("--no-start");
+        }
     }
     run(&mut c)
 }
@@ -1045,6 +1052,7 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
     let name = p.get("name")?;
     let state = vm_state(p)?;
     if state == "poweroff" || state == "aborted" {
+        virtualbox::reset(p)?;
         ui::line("Info", format!("VM '{name}' is already off"));
         return Ok(());
     }
@@ -1057,6 +1065,7 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
             return Ok(());
         }
         run(Command::new("VBoxManage").args(["discardstate", name]))?;
+        virtualbox::reset(p)?;
         ui::line("OK", format!("Discarded saved state of '{name}'"));
         return Ok(());
     }
@@ -1071,7 +1080,8 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
         run(Command::new("VBoxManage").args(["controlvm", name, "acpipowerbutton"]))?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
         loop {
-            if ["poweroff", "aborted"].contains(&vm_state(p)?.as_str()) {
+            if vm_state(p).is_ok_and(|state| matches!(state.as_str(), "poweroff" | "aborted")) {
+                virtualbox::reset(p)?;
                 ui::line("OK", format!("Stopped '{name}'"));
                 return Ok(());
             }
@@ -1089,7 +1099,8 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
     run(Command::new("VBoxManage").args(["controlvm", name, "poweroff"]))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        if ["poweroff", "aborted"].contains(&vm_state(p)?.as_str()) {
+        if vm_state(p).is_ok_and(|state| matches!(state.as_str(), "poweroff" | "aborted")) {
+            virtualbox::reset(p)?;
             ui::line("OK", format!("Stopped '{name}' (data disk kept)"));
             return Ok(());
         }
@@ -1158,10 +1169,15 @@ fn dispatch() -> Result<()> {
             let mut provider = "virtualbox";
             let mut recreate = false;
             let mut development = false;
+            let mut headless = false;
             let mut enroll = None;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
+                    "--headless" => {
+                        headless = true;
+                        i += 1;
+                    }
                     "--dev-exec" => {
                         development = true;
                         i += 1;
@@ -1195,17 +1211,14 @@ fn dispatch() -> Result<()> {
                 }
             }
             let p = Project::load()?;
-            if (development || enroll.is_some()) && provider != "qemu" {
-                return Err("--dev-exec and --enroll require --provider qemu".into());
-            }
             ui::line("Start",format!("{} via {provider}",p.get("name")?));
             match provider {
-                "virtualbox" => { vm(&p,"create",recreate)?;ui::line("OK","VirtualBox started");ui::line("Next","appliance stop --timeout 20");Ok(()) },
+                "virtualbox" => { virtualbox::start(&p,recreate,headless,development,enroll)?;ui::line("OK","VirtualBox started");ui::line("Next","appliance stop --timeout 20");Ok(()) },
                 "qemu" => { qemu(&p, development, enroll)?; ui::line("OK","QEMU exited");Ok(()) },
                 _=>Err("unknown VM provider".into()),
             }
         }
-        "remove" => vm(&Project::load()?, "remove", false),
+        "remove" => vm_configure(&Project::load()?, "remove", false, false),
         "stop" => {
             let mut force=false;let mut timeout=10;let mut i=1;
             while i<args.len(){match args[i].as_str(){"--force"=>{force=true;i+=1;},"--timeout"=>{timeout=args.get(i+1).ok_or("--timeout requires seconds")?.parse()?;if timeout>300{return Err("shutdown timeout must be at most 300 seconds".into());}i+=2;},_=>return Err("usage: appliance stop [--force] [--timeout SECONDS]".into())}}

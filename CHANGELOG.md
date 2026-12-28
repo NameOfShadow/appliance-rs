@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- Modular Rust projects, typed build specifications and command/service scaffolding.
+- Opt-in guest development exec with authenticated local transport.
+- Authenticated console enrollment, non-root identities, account management and password rotation.
+- Parallel dependency-aware service supervision and bounded journal with typed metrics.
+- Updated documentation and release-only crates.io Trusted Publishing.
+- Final clean Debian VM acceptance and release gates remain pending.
+
 ## 0.2.2
 
 - Select standard, minimal or custom guest command links with protected boot

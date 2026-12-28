@@ -38,6 +38,13 @@ class Selection(unittest.TestCase):
         return SELECT.select(REPO, COMMIT, query=self.query, clock=lambda: self.seconds,
                              pause=self.pause, **kwargs)
 
+    def test_release_cli_requires_retained_successful_ci_assets(self):
+        with patch.object(SELECT, "select", return_value=None), \
+             patch.dict("os.environ", {"GITHUB_REPOSITORY": REPO}), \
+             patch("sys.argv", ["select-ci-artifact.py", "--commit", COMMIT, "--require-success"]):
+            with self.assertRaisesRegex(SystemExit, "retained assets from successful main CI"):
+                SELECT.main()
+
     def test_completed_ci_is_reused_without_waiting(self):
         self.assertEqual(self.select(), ("12", "34"))
         self.assertEqual(self.seconds, 0)

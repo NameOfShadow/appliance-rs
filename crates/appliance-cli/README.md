@@ -1,277 +1,162 @@
-# appliance-cli
+<div align="center">
 
-Build Linux x86_64 virtual appliances with a standalone `appliance` command.
-The CLI downloads the matching platform backend from GitHub Releases and
-keeps it in a checksum-verified local cache. No platform checkout is required.
+# Appliance CLI
+
+**From a Rust project to a bootable Linux appliance.**
+
+[![crates.io](https://img.shields.io/crates/v/appliance-cli?style=flat-square&logo=rust)](https://crates.io/crates/appliance-cli)
+[![Downloads](https://img.shields.io/crates/d/appliance-cli?style=flat-square)](https://crates.io/crates/appliance-cli)
+[![GitHub release](https://img.shields.io/github/v/release/NameOfShadow/appliance-rs?style=flat-square)](https://github.com/NameOfShadow/appliance-rs/releases)
+[![License](https://img.shields.io/crates/l/appliance-cli?style=flat-square)](https://github.com/NameOfShadow/appliance-rs/blob/main/LICENSE)
+
+[Install](#install) | [Quick start](#quick-start) | [Commands](#commands) | [Documentation](#documentation)
+
+</div>
+
+The official host CLI for [Appliance RS](https://github.com/NameOfShadow/appliance-rs). Create an independent project, compose its Linux system with the Rust SDK, build an ISO or OVA, and run it in a virtual machine.
+
+## Built for appliance development
+
+- **Independent projects.** Work in your own repository, not a platform checkout.
+- **Reproducible backends.** Pin the backend version and checksum; cache verified release artifacts locally.
+- **Native Linux builds.** Use standard tools with actionable dependency checks, without requiring Nix.
+- **One system specification.** Package Rust programs, compatible binaries, assets, networking, storage and startup services.
+- **Development workflow.** Build, boot and diagnose the guest from the same CLI.
 
 ## Install
 
-```sh
-cargo install appliance-cli
-```
+~~~sh
+cargo install appliance-cli --locked
+appliance --version
+~~~
 
-The crate is named `appliance-cli`; the installed executable is `appliance`.
-You can also install a released GitHub tag directly:
+The Cargo package is `appliance-cli`; the installed executable is `appliance`.
 
-```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.2 --locked appliance-cli
-```
+**Requirements:** Linux x86_64, Rust/Cargo and image-building tools. The doctor command checks the dependencies needed by the selected format and VM provider.
 
-## Create an appliance
+The public package is the currently published version. Examples for the new project structure and guest exec below target the 0.3 development branch and require its matching CLI and backend. From a prepared platform checkout, use `cargo install --path crates/appliance-cli --locked` and select the matching prepared source backend or an installed verified archive.
 
-```sh
+## Quick start
+
+Create a project, build an ISO and boot it with QEMU.
+
+~~~sh
 appliance new my-app
 cd my-app
-appliance doctor --build
+appliance doctor --format iso --provider qemu
 appliance build
-appliance run --provider virtualbox
-```
+appliance run --provider qemu --enroll admin
+~~~
 
-The first `new` downloads the backend, including the Rust SDK, prebuilt kernels
-and BusyBox. Each project pins the backend version and SHA-256 checksum.
-Subsequent projects reuse the cache. `prepare` restores the SDK link after
-cloning a project; `build` does this automatically.
+The first build prepares the matching backend and SDK. Complete enrollment in the trusted guest console; later boots use `appliance run --provider qemu`. The exported image runs independently of the host.
 
-Edit `src/bin/build-spec.rs` to define application files, commands, services,
-network interfaces and persistent storage. Build outputs live in `.appliance/`
-and `target/` inside the application project.
+| Output | Command |
+| --- | --- |
+| ISO | `appliance build --format iso` |
+| OVA | `appliance build --format ova` |
+| Both | `appliance build --format both` |
 
-## How the CLI builds your appliance
+OVA export requires VirtualBox's VBoxManage and disk image tools. Build artifacts live in `.appliance/`. Export a previously built image with `appliance export candidate.ova`.
 
-`appliance` runs on the host. It reads `appliance.toml`, links the cached SDK
-at `.appliance/sdk`, compiles the host program `src/bin/build-spec.rs` and
-cross-compiles your guest binaries for Linux x86_64 musl. The builder uses the
-SDK to populate a root filesystem. The backend packages it with BusyBox,
-the Rust init process and a kernel into a GRUB ISO. At boot, init configures
-networking, mounts storage and starts services.
+## Build your application
 
-## Add a Rust tool and a startup service
+Add a command and a service without creating a large template project:
 
-Create a separate example with two network adapters.
+~~~sh
+appliance add command status
+appliance add service worker --layout module
+~~~
 
-```sh
-appliance new lab-router --template router
-cd lab-router
-```
+~~~text
+my-app/
+├── appliance.toml
+├── Cargo.toml
+├── system.rs
+├── commands/
+│   └── status.rs
+└── services/
+    └── worker/
+        ├── main.rs
+        └── implementation.rs
+~~~
 
-Create `src/bin/labtool.rs` in the generated project.
+The CLI creates the sources and prints the required Cargo and SDK registrations. Define service dependencies, users, network, storage and assets in the Rust system specification. Existing sources are preserved.
 
-```rust
-fn main() {
-    let host = std::fs::read_to_string("/etc/hostname").unwrap();
-    println!("LABTOOL-OK {}", host.trim());
-}
-```
+## Development guest
 
-In `appliance.toml`, replace the existing values of these keys. Keep the
-generated platform and backend pins. The project name identifies the VM.
-The string passed to `ApplianceSpec::new` sets the guest name.
+Start the guest with development exec explicitly enabled:
 
-```toml
-binaries = "appliance-hello,labtool"
-memory = "384"
-cpus = "1"
-adapters = "2"
-```
+~~~sh
+appliance run --provider qemu --dev-exec
+~~~
 
-In `src/bin/build-spec.rs`, insert the following calls immediately after
-`.source_root(...)` in the existing builder chain.
+Use a second terminal in the project:
 
-```rust
-.command(CommandSpec::cargo_release("labtool", "labtool"))
-.service(ServiceSpec::once("labtest", "/usr/bin/labtool"))
-```
+~~~sh
+appliance exec -- mkdir -p /data/test
+appliance exec -- ls -la /data
+appliance exec --timeout 5 -- id
+~~~
 
-Keep DHCP on `eth0`. Replace the existing `eth1` call with this line.
+The development channel passes arguments directly, runs with an unprivileged guest identity and returns stdout, stderr and the exit status. It is not enabled on normal boots and is not a production remote shell.
 
-```rust
-.interface(NetworkInterface::static_ipv4("eth1", "192.168.46.1/24")?)
-```
+For secure initial console setup, start a QEMU guest with an enrollment account:
 
-```sh
-appliance doctor --build
-appliance build
-appliance export lab-router.iso
-appliance export lab-router.ova
-appliance run --provider virtualbox
-```
+~~~sh
+appliance run --provider qemu --enroll admin
+~~~
 
-Look for `LABTOOL-OK lab-router` on the guest console. Use
-`appliance stop --timeout 20` from the project directory to request shutdown.
-The CLI can force power off after the timeout, so save guest data first.
-The router template configures interfaces. Supply forwarding and firewall
-policy yourself. Choose `appliance run --provider qemu` for QEMU instead.
-Use guest `poweroff` to end a QEMU session.
+Once enrolled, authorized users can inspect the guest's journal and metrics using the guest SDK and observability utility. See the [guest access guide](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/guest-access.md) for security and enrollment details.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `appliance new [NAME]` | Create an independent project |
+| `appliance add command NAME` | Scaffold a Rust command |
+| `appliance add service NAME` | Scaffold a startup service |
+| `appliance doctor` | Diagnose required host tools |
+| `appliance prepare` | Restore the backend and SDK |
+| `appliance build` | Build an appliance image |
+| `appliance export FILE` | Export a previously built image |
+| `appliance run` | Boot a development VM |
+| `appliance exec -- COMMAND` | Execute a command inside an opted-in guest |
+| `appliance backend list` | Inspect cached backends |
+
+Run `appliance --help` or the command's help option for flags and the exact options supported by your installed version.
 
 ## Backend and cache
 
-The first HTTPS download shows the transferred size and average speed.
-When the server reports a total, the CLI adds a percentage and estimated
-time remaining. It verifies SHA-256 before unpacking, prints the cache
-location and reports a cache hit on reuse. A terminal displays live updates.
-Pipes and CI logs get a plain summary. Set `NO_COLOR=1` to disable color.
+Artifacts are downloaded from the platform release and verified against their SHA-256 checksum. Subsequent projects reuse the local cache.
 
-Projects pin their platform version and backend checksum. For a 0.2.0
-project, keep the matching CLI or port your code and settings into a fresh
-0.2.2 project. Preserve any persistent data separately.
-
-The first `appliance new` fetches `backend.sha256` and `backend.tar.gz` from
-the matching GitHub release. The cache lives under `$XDG_CACHE_HOME/appliance`
-or `$HOME/.cache/appliance`. Set `APPLIANCE_CACHE_DIR` to use another location.
-Commit the generated checksum pin alongside your sources. Run `appliance prepare`
-after moving a project to restore its SDK link.
-
-```sh
+~~~sh
 appliance backend list
 appliance backend install /path/to/backend.tar.gz --sha256 HASH
-```
+~~~
 
-For offline use, replace `HASH` with a trusted digest and install the matching
-archive before creating the project. Cache Rust dependencies and host build
-tools separately. A checksum detects changed bytes. Only use backends from
-publishers you trust because the build runs their code.
+The cache uses `$XDG_CACHE_HOME/appliance` or `$HOME/.cache/appliance`. Set `APPLIANCE_CACHE_DIR` to choose another location. Commit the generated backend pins alongside your project sources. Restore the SDK link with `appliance prepare` after cloning or moving a project.
 
-[Full CLI guide](https://github.com/NameOfShadow/appliance-rs/blob/v0.2.2/docs/cli.md)
+## Documentation
 
-## Choose an image format
+| Guide | Purpose |
+| --- | --- |
+| [Appliance RS](https://github.com/NameOfShadow/appliance-rs) | Project overview |
+| [CLI reference](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/cli.md) | Commands and host requirements |
+| [Runtime SDK](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/runtime-sdk.md) | Guest services, control and metrics |
+| [Development exec](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/development-exec.md) | Development-only command channel |
+| [Guest access](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/guest-access.md) | Accounts, enrollment and permissions |
+| [Backend cache](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/backend-cache.md) | Verification and offline builds |
 
-| Command | Output in `.appliance/` | Additional requirements |
-| --- | --- | --- |
-| `appliance build` or `appliance build --format iso` | `image.iso` | None beyond the image build tools |
-| `appliance build --format ova` | `image.ova` and its intermediate boot ISO | VBoxManage and mke2fs |
-| `appliance build --format both` | `image.iso` and `image.ova` | VBoxManage and mke2fs |
+## Roadmap
 
-Both formats share one build. The OVA contains the same ISO and a fresh
-data disk. Move an existing `image.ova` before rebuilding it. To keep the
-old OVA and use a new filename, build an ISO and run `appliance export
-candidate.ova`. Export uses the last build without recompiling your project.
+<div align="center">
+<img src="https://raw.githubusercontent.com/NameOfShadow/appliance-rs/v0.3.0/docs/assets/roadmap.svg" alt="Project roadmap" width="680">
+</div>
 
-```sh
-appliance doctor --format iso --provider qemu
-appliance doctor --format both --provider virtualbox
-appliance build --format both
-```
+[Full roadmap](https://github.com/NameOfShadow/appliance-rs/blob/v0.3.0/docs/roadmap.md) | [Releases](https://github.com/NameOfShadow/appliance-rs/releases) | [Report an issue](https://github.com/NameOfShadow/appliance-rs/issues)
 
-Choose the doctor command that matches your workflow. `--format` selects
-build checks and `--provider` selects runtime checks. `--build` checks the
-default ISO build. A missing required tool results in `MISSING` and a
-nonzero exit status. `WARN` identifies optional tools or fallback paths.
-
-## Export ISO and OVA images
-
-Run these commands in your project after rebuilding any changed sources.
-
-```sh
-appliance build
-appliance export my-app.iso
-appliance export my-app.ova
-```
-
-Use new filenames on a filesystem supporting hard links. ISO export copies
-the last build. OVA export additionally requires VBoxManage (tested with
-VirtualBox 7.2), mke2fs, and the project backend. It packages the
-bootable ISO and a fresh 1 GiB ext4 disk using a temporary powered-off VM
-with your CPU, memory and network settings. Existing VM data stays private.
-
-## Host requirements
-
-Linux x86_64 hosts need Cargo and Rust 1.88+ with the
-`x86_64-unknown-linux-musl` standard library. Keep a C linker (`cc`),
-Bash, Python 3.11+, sha256sum, curl and CA certificates on `PATH` or
-available to the system. Image builds use `grub-mkrescue` or
-`grub2-mkrescue` with GRUB i386-pc modules, xorriso and mtools.
-A VM provider is optional for ISO builds.
-
-On Ubuntu 24.04 and Debian 13, install the host tools with your package
-manager. Run the package command with administrative privileges and the
-rustup command as the developer.
-
-```sh
-apt-get install build-essential python3 curl ca-certificates grub-common grub-pc-bin xorriso mtools e2fsprogs
-rustup target add x86_64-unknown-linux-musl
-```
-
-For QEMU, add `qemu-system-x86`. For VirtualBox and OVA export, install
-VirtualBox separately and check that `VBoxManage` is on `PATH`.
-Disk creation uses `mke2fs` from e2fsprogs.
-
-The CLI looks for host tools on `PATH` first. On NixOS, missing image
-tools can come from `nix-shell`. Set `APPLIANCE_USE_NIX=0` to disable
-this fallback or `APPLIANCE_USE_NIX=1` to opt in on another distribution.
-The CLI never runs a system package manager.
-
-See the [project documentation](https://github.com/NameOfShadow/appliance-rs)
-for SDK examples, offline backends, kernel profiles and release information.
+The 0.3 branch is under final acceptance. The QEMU development command channel, modular scaffolding, guest identity, parallel service supervision and observability passed targeted guest tests. A targeted VirtualBox workload passed enrollment, development exec, password rotation and reboot persistence. Clean Debian VM acceptance and final workspace validation are pending.
 
 ## License
 
-The CLI is MIT licensed. Downloaded backends include Linux, BusyBox and other
-components with their own licenses and corresponding notices.
-
-## Select guest commands
-
-Set the following optional keys in appliance.toml.
-
-```toml
-command-set = "custom"
-busybox-applets = "ping,uname"
-required-commands = "ping,appliance-hello"
-```
-
-The default command set is standard. It links every applet compiled into the
-backend's BusyBox. The minimal set retains the shell, console, network and
-shutdown tools, with basic inspection commands. The custom set adds named
-BusyBox applets to that protected minimum. Run appliance commands to see the
-selected links and the compiled applet inventory.
-
-busybox-applets accepts a comma-separated list only with the custom set.
-Unavailable applets and duplicate names fail before compilation.
-required-commands checks for executable commands in /bin or /usr/bin after
-the project builder runs. It can name your own Rust utilities.
-
-Command selection controls links in the generated filesystem. The BusyBox
-binary still contains its compiled applets, which remain accessible through
-/bin/busybox APPLET. Changing links provides no security isolation and does
-not reduce the compiled binary. To remove compiled applets, rebuild BusyBox
-with a reviewed configuration and retain the boot dependencies. The CLI does
-not modify shared cached backends or existing VM data for this selection.
-
-The build checks boot and service executables, script interpreters and the
-transitive ELF shared-library graph without running guest programs on the
-host. Dynamic programs require readelf from binutils. Install their loaders
-and libraries in the guest. The checker searches absolute dependency names,
-object-local RPATH/RUNPATH entries including ORIGIN, and common Linux library
-directories. It does not model custom loader caches, inherited RPATH,
-environment-based library search or runtime dlopen calls. Test dynamic
-applications inside the VM.
-
-## Image reuse and export checks
-
-Each build runs Cargo and the project filesystem builder so source and asset
-changes are reflected in the rootfs. The CLI reuses an ISO only when the
-kernel, initramfs, boot configuration and recorded host tools match, its
-checksum is intact and its BIOS boot entry validates. A forced kernel rebuild
-bypasses ISO reuse. QEMU extraction checks the cached kernel and initramfs
-hashes before using them.
-
-OVA export also needs tar. Before exposing the output, export checks the
-source ISO checksum and verifies that the OVA contains an OVF descriptor,
-disk, manifest and the same ISO. Existing output files are preserved.
-
-## Compiled BusyBox exclusions
-
-The optional manifest key `busybox-exclude = "vi"` requires the selected
-BusyBox binary to omit that applet entirely. The build rejects it if the
-applet is still compiled, even when its symlink is absent. Essential boot
-and recovery applets cannot be excluded.
-
-For a source backend, the build recipe accepts
-`APPLIANCE_BUSYBOX_EXCLUDE=vi,ping,nslookup` and
-`APPLIANCE_BUSYBOX_OUTPUT=/absolute/path/busybox`. The supported exclusions
-have reviewed top-level Kconfig switches. Supply the resulting binary with
-`BUSYBOX=/absolute/path/busybox appliance build`. The recipe checks the final
-applet list before installation. The CLI does not automatically rebuild a
-downloaded backend to satisfy exclusions.
-
-Guest loader symlinks resolve relative to the guest root. Absolute symlinks
-cannot select the host's loader or libraries.
+MIT. See [LICENSE](https://github.com/NameOfShadow/appliance-rs/blob/main/LICENSE).

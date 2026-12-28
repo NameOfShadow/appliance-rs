@@ -1,21 +1,33 @@
 # Security
 
-Version 0.1.x is an early platform for building and testing virtual appliances.
-It is not a hardened operating system or a ready-to-deploy firewall.
+Appliance RS creates self-contained Linux virtual appliances. It is not a
+production security certification or a ready-to-deploy firewall.
 
-The guest's local console runs as root. There is no built-in authentication or
-remote management web interface. Service control is a root-only Unix socket.
-Do not expose a guest console or an application's unauthenticated control API
-to an untrusted network. Authors are responsible for application access control.
+## Guest access
+
+In the 0.3 candidate, new guest consoles require authentication, root and
+service account credentials are locked by default, and the initial login
+account is explicitly enrolled from a trusted console. Local runtime access
+uses kernel peer credentials. The opt-in development exec channel runs under
+an unprivileged guest identity and is absent on normal boots. Use it only
+for trusted development projects. See [guest access](docs/guest-access.md)
+and [development exec](docs/development-exec.md).
+
+The guest does not expose a default remote management service. Authors are
+responsible for application authentication, network exposure, TLS, firewall
+rules, backups, updates and recovery. Do not put secrets in build manifests
+or generated images. Keep credential material out of service logs.
+
+## Backend trust
 
 Only install backends from trusted publishers: a backend contains executable
 build scripts. Downloads use HTTPS, SHA-256 verification and project pins.
 A checksum served by the same publisher is not an independent publisher
-signature. Local ISO signatures are a separate feature.
+signature. Local ISO signatures are separate.
 
-For a suspected vulnerability, use GitHub's private vulnerability reporting
-on https://github.com/NameOfShadow/appliance-rs/security/advisories/new after
-the maintainer enables it. Do not put credentials or exploit details in public
-issues. Until private reporting is enabled, open an issue asking for a private
-contact without disclosing sensitive details. Security fixes are provided on
-a best-effort basis for the latest 0.1.x release.
+## Reporting vulnerabilities
+
+Use GitHub's [private vulnerability reporting](https://github.com/NameOfShadow/appliance-rs/security/advisories/new)
+if enabled. Otherwise, open an issue asking for a private contact without
+disclosing exploit details, credentials or sensitive logs. Security fixes are
+provided on a best-effort basis for the latest released version.

@@ -593,7 +593,12 @@ fn process_service_control(
             continue;
         }
         let administrator = matches!(permission, Permission::Root | Permission::Administrator);
-        let mut bytes = [0u8; 256];
+        let mut buffer = access::Request(
+            [0; appliance_sdk::access::PASSWORD_HEADER.len()
+                + 2
+                + 2 * appliance_sdk::access::MAX_PASSWORD],
+        );
+        let bytes = &mut buffer.0;
         let mut length = 0;
         let deadline = Instant::now() + Duration::from_millis(100);
         while length < bytes.len() {
@@ -615,6 +620,25 @@ fn process_service_control(
             let _ = stream.write_all(b"ERR incomplete request\n");
             continue;
         };
+        if &bytes[..=end] == appliance_sdk::access::PASSWORD_HEADER {
+            let result = access
+                .as_mut()
+                .ok_or_else(|| std::io::Error::other("guest access unavailable"))
+                .and_then(|access| {
+                    let (current, replacement) =
+                        access::rotation_payload(&mut stream, &mut buffer, length, deadline)?;
+                    access.rotate(uid, current, replacement)
+                });
+            match result {
+                Ok(()) => {
+                    let _ = stream.write_all(b"OK v1 accepted\n");
+                }
+                Err(error) => {
+                    let _ = writeln!(stream, "ERR {error}");
+                }
+            }
+            continue;
+        }
         let Ok(request) = std::str::from_utf8(&bytes[..end]) else {
             let _ = stream.write_all(b"ERR invalid request\n");
             continue;

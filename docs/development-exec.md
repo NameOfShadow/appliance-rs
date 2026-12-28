@@ -7,6 +7,9 @@ appliance build
 appliance run --provider qemu --dev-exec
 ```
 
+For VirtualBox, use `appliance run --provider virtualbox --dev-exec` instead.
+VirtualBox access boot options require xorriso.
+
 From another terminal in the same project, run commands after guest boot.
 
 ```sh
@@ -15,10 +18,11 @@ appliance exec -- ls -la /data
 appliance exec --timeout 5 -- id
 ```
 
-The project selects the running QEMU instance through its socket under
-`.appliance/dev-exec/`. This directory grants access to the host account
-running the VM. Keep the project on a trusted local filesystem. QEMU
-connects the socket to a dedicated guest serial port. The boot flag starts
+The CLI selects the running instance through a private socket directory:
+`.appliance/dev-exec/` for QEMU and `.appliance/virtualbox-access/` for VirtualBox.
+The latter uses a temporary access-only boot ISO and serial sockets. The host
+account running the VM controls these directories. Keep the project on a
+trusted local filesystem. The boot flag starts
 the guest broker after the data disk is mounted and migrations are ready.
 Ordinary boots create neither the socket nor the broker.
 
@@ -40,7 +44,7 @@ and any regular file written by the command are limited to 64 KiB by
 the guest process resource limit. Use this development channel for
 short diagnostics and small fixture changes.
 
-QEMU supports one active exec client per project. A concurrent client
-receives a busy error. If QEMU is interrupted and leaves an endpoint
-directory, verify that the VM is stopped before removing the stale
-socket and directory.
+The broker supports one active exec client per project; a concurrent client
+receives a busy error. Verify that a VM is stopped before removing stale
+endpoints. A normal VirtualBox stop retires its temporary boot image and
+access endpoints; ordinary boots disable both access serial ports.

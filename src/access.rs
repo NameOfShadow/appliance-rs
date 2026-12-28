@@ -15,6 +15,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const PRIVATE: &str = "/data/appliance-access";
@@ -31,6 +32,7 @@ pub struct Access {
     identity: IdentitySpec,
     credentials: BTreeMap<String, Credential>,
     persisted: Option<PathBuf>,
+    next_rotation: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -104,6 +106,7 @@ impl Access {
             identity,
             credentials,
             persisted,
+            next_rotation: None,
         };
         access.write_accounts()?;
         access.save()?;
@@ -346,6 +349,65 @@ impl Access {
         Ok(())
     }
 
+    pub fn rotate(&mut self, uid: u32, current: &[u8], replacement: &[u8]) -> io::Result<()> {
+        use appliance_sdk::access::valid_password;
+        let denied =
+            || io::Error::other("password change requires an active enrolled login account");
+        if self.persisted.is_none()
+            || uid == 0
+            || !valid_password(current)
+            || !valid_password(replacement)
+        {
+            return Err(denied());
+        }
+        let account = self
+            .identity
+            .accounts
+            .iter()
+            .find(|account| account.uid == uid && account.role != AccountRole::Service)
+            .ok_or_else(denied)?;
+        let credential = self
+            .credentials
+            .get(&account.name)
+            .filter(|credential| !credential.locked)
+            .ok_or_else(denied)?;
+        let now = Instant::now();
+        if self.next_rotation.is_some_and(|deadline| deadline > now) {
+            return Err(io::Error::other(
+                "password service busy; retry in two seconds",
+            ));
+        }
+        let salt = credential
+            .hash
+            .strip_prefix("$6$")
+            .and_then(|hash| hash.rsplit_once('$'))
+            .map(|(salt, _)| salt)
+            .ok_or_else(denied)?;
+        self.next_rotation = Some(now + Duration::from_secs(2));
+        let observed = crypt_password(current, salt)?;
+        let different = credential
+            .hash
+            .bytes()
+            .zip(observed.bytes())
+            .fold(0_u8, |difference, (a, b)| difference | (a ^ b));
+        self.next_rotation = Some(Instant::now() + Duration::from_secs(2));
+        if different != 0 || observed.len() != credential.hash.len() {
+            return Err(io::Error::other("current password does not match"));
+        }
+        if current == replacement {
+            return Err(io::Error::other("choose a different password"));
+        }
+        let replacement = hash_password(replacement)?;
+        let name = account.name.clone();
+        let credential = self.credentials.get_mut(&name).unwrap();
+        let previous = std::mem::replace(&mut credential.hash, replacement);
+        if let Err(error) = self.save() {
+            self.credentials.get_mut(&name).unwrap().hash = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn enroll(&mut self, name: &str) -> io::Result<()> {
         let account = self
             .account(name)
@@ -369,11 +431,9 @@ impl Access {
             ));
         }
         eprintln!("Enroll {name} on this console");
-        let terminal = Terminal::quiet()?;
+        let terminal = Terminal::password_input()?;
         let password = terminal.secret("New password: ")?;
-        if !(14..=128).contains(&password.0.len())
-            || password.0.iter().any(|b| !(b' '..=b'~').contains(b))
-        {
+        if !appliance_sdk::access::valid_password(&password.0) {
             return Err(io::Error::other("use 14 to 128 printable ASCII characters"));
         }
         let confirmation = terminal.secret("Confirm password: ")?;
@@ -381,7 +441,7 @@ impl Access {
         if password.0 != confirmation.0 {
             return Err(io::Error::other("passwords did not match"));
         }
-        let hash = hash_password(&password)?;
+        let hash = hash_password(&password.0)?;
         self.credentials.insert(
             name.into(),
             Credential {
@@ -511,13 +571,24 @@ impl Drop for Terminal {
 
 impl Terminal {
     fn quiet() -> io::Result<Self> {
+        Self::mode(false)
+    }
+
+    fn password_input() -> io::Result<Self> {
+        Self::mode(true)
+    }
+
+    fn mode(password_input: bool) -> io::Result<Self> {
         let mut original = std::mem::MaybeUninit::uninit();
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } != 0 {
-            return Err(io::Error::other("enrollment requires a guest terminal"));
+            return Err(io::Error::other("password entry requires a guest terminal"));
         }
         let original = unsafe { original.assume_init() };
         let mut mode = original;
         mode.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ECHOE | libc::ECHOK);
+        if password_input {
+            mode.c_lflag &= !libc::ISIG;
+        }
         if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &mode) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -548,7 +619,7 @@ impl Terminal {
     }
 }
 
-fn hash_password(password: &Secret) -> io::Result<String> {
+fn hash_password(password: &[u8]) -> io::Result<String> {
     const ALPHABET: &[u8] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     let mut random = [0; 16];
     if unsafe { libc::getrandom(random.as_mut_ptr().cast(), random.len(), 0) }
@@ -560,16 +631,12 @@ fn hash_password(password: &Secret) -> io::Result<String> {
         .iter()
         .map(|byte| ALPHABET[(byte & 63) as usize] as char)
         .collect();
+    crypt_password(password, &format!("rounds=200000${salt}"))
+}
+
+fn crypt_password(password: &[u8], salt: &str) -> io::Result<String> {
     let mut child = Command::new("/bin/busybox")
-        .args([
-            "mkpasswd",
-            "-m",
-            "sha512",
-            "-S",
-            &format!("rounds=200000${salt}"),
-            "-P",
-            "0",
-        ])
+        .args(["mkpasswd", "-m", "sha512", "-S", salt, "-P", "0"])
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -577,7 +644,7 @@ fn hash_password(password: &Secret) -> io::Result<String> {
         .spawn()?;
     let mut input = child.stdin.take().unwrap();
     let sent = input
-        .write_all(&password.0)
+        .write_all(password)
         .and_then(|()| input.write_all(b"\n"));
     drop(input);
     let output = child.wait_with_output()?;
@@ -592,6 +659,59 @@ fn hash_password(password: &Secret) -> io::Result<String> {
         return Ok(hash.to_owned());
     }
     Err(io::Error::other("password hashing failed"))
+}
+
+/// The control loop can receive secret payload bytes in the same read as the header.
+pub struct Request(pub [u8; 12 + 2 + 2 * appliance_sdk::access::MAX_PASSWORD]);
+impl Drop for Request {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+    }
+}
+
+pub fn rotation_payload<'a>(
+    stream: &mut UnixStream,
+    request: &'a mut Request,
+    received: usize,
+    deadline: Instant,
+) -> io::Result<(&'a [u8], &'a [u8])> {
+    use appliance_sdk::access::{MAX_PASSWORD, PASSWORD_HEADER};
+    let header = PASSWORD_HEADER.len();
+    let mut filled = received;
+    let mut needed = header + 2;
+    loop {
+        while filled < needed {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::other("incomplete password request"));
+            }
+            stream.set_read_timeout(Some(left))?;
+            let count = stream.read(&mut request.0[filled..needed])?;
+            if count == 0 {
+                return Err(io::Error::other("incomplete password request"));
+            }
+            filled += count;
+        }
+        let old = usize::from(request.0[header]);
+        let new = usize::from(request.0[header + 1]);
+        if old > MAX_PASSWORD || new > MAX_PASSWORD {
+            return Err(io::Error::other("invalid password request"));
+        }
+        let start = header + 2;
+        let total = start + old + new;
+        if filled == total {
+            return Ok((
+                &request.0[start..start + old],
+                &request.0[start + old..total],
+            ));
+        }
+        if filled > total {
+            return Err(io::Error::other("invalid password request"));
+        }
+        needed = total;
+    }
 }
 
 pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
@@ -719,6 +839,19 @@ pub fn command(args: &[String]) -> io::Result<()> {
             println!("{} {}", caller.uid, caller.name);
         }
         [action] if action == "poweroff" => access::poweroff()?,
+        [action] if action == "passwd" => {
+            let terminal = Terminal::password_input()?;
+            let current = terminal.secret("Current password: ")?;
+            let replacement = terminal.secret("New password: ")?;
+            let confirmation = terminal.secret("Confirm password: ")?;
+            drop(terminal);
+            if replacement.0 != confirmation.0 {
+                return Err(io::Error::other("passwords did not match"));
+            }
+            drop(confirmation);
+            access::rotate_password(&current.0, &replacement.0)?;
+            println!("Password changed");
+        }
         [kind, action, name] if kind == "account" => {
             let status = match action.as_str() {
                 "status" => access::account_status(name)?,
@@ -735,7 +868,7 @@ pub fn command(args: &[String]) -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: appliance-access whoami | account status|lock|unlock NAME | poweroff",
+                "usage: appliance-access whoami | passwd | account status|lock|unlock NAME | poweroff",
             ));
         }
     }
@@ -756,7 +889,32 @@ mod tests {
             identity,
             credentials: BTreeMap::from([("admin".into(), credential)]),
             persisted: Some(PathBuf::from("/unused-by-last-admin-test")),
+            next_rotation: None,
         }
+    }
+
+    #[test]
+    fn rotation_frame_accepts_coalesced_payload_and_rejects_excess_data() -> io::Result<()> {
+        use appliance_sdk::access::PASSWORD_HEADER;
+        let (mut server, _client) = UnixStream::pair()?;
+        let mut request =
+            Request([0; PASSWORD_HEADER.len() + 2 + 2 * appliance_sdk::access::MAX_PASSWORD]);
+        request.0[..PASSWORD_HEADER.len()].copy_from_slice(PASSWORD_HEADER);
+        request.0[PASSWORD_HEADER.len()..PASSWORD_HEADER.len() + 6]
+            .copy_from_slice(&[2, 2, b'o', b'l', b'n', b'w']);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let received = PASSWORD_HEADER.len() + 6;
+        assert_eq!(
+            rotation_payload(&mut server, &mut request, received, deadline)?,
+            (&b"ol"[..], &b"nw"[..])
+        );
+        assert!(rotation_payload(&mut server, &mut request, received + 1, deadline).is_err());
+        assert!(
+            fixture()
+                .rotate(0, b"test credential only", b"another test credential")
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

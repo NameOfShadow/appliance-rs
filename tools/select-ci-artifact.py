@@ -59,7 +59,7 @@ def select(repo, commit, *, query=api_items, clock=time.monotonic, pause=time.sl
         if elapsed >= wait_seconds:
             raise RuntimeError(f"Timed out waiting for CI for {commit}")
         if not announced:
-            print(f"Waiting for main CI for {commit} before starting another build", flush=True)
+            print(f"Waiting for main CI for {commit} to provide verified release assets", flush=True)
             announced = True
         remaining = wait_seconds - elapsed if pending else discovery_seconds - elapsed
         pause(min(15, remaining))
@@ -68,8 +68,11 @@ def select(repo, commit, *, query=api_items, clock=time.monotonic, pause=time.sl
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--require-success", action="store_true", help="fail if successful CI assets are unavailable")
     args = parser.parse_args()
     result = select(os.environ["GITHUB_REPOSITORY"], args.commit)
+    if result is None and args.require_success:
+        raise SystemExit("Release requires retained assets from successful main CI for this exact commit.")
     run_id, artifact_id = result or ("", "")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         output.write(f"run-id={run_id}\nartifact-id={artifact_id}\n")

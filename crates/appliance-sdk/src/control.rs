@@ -27,10 +27,19 @@ pub(crate) fn request(message: &str) -> io::Result<String> {
 }
 
 pub(crate) fn request_with_timeout(message: &str, timeout: Duration) -> io::Result<String> {
-    let mut socket = UnixStream::connect(SOCKET)?;
+    let mut socket = connect(timeout)?;
+    writeln!(socket, "{message}")?;
+    reply(socket)
+}
+
+pub(crate) fn connect(timeout: Duration) -> io::Result<UnixStream> {
+    let socket = UnixStream::connect(SOCKET)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-    writeln!(socket, "{message}")?;
+    Ok(socket)
+}
+
+pub(crate) fn reply(socket: UnixStream) -> io::Result<String> {
     socket.shutdown(std::net::Shutdown::Write)?;
     let mut reply = String::new();
     socket.take(48 * 1024).read_to_string(&mut reply)?;

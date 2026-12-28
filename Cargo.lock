@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "appliance-cli"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "appliance-init"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "appliance-sdk",
  "libc",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "appliance-sdk"
-version = "0.2.2"
+version = "0.3.0"
 
 [[package]]
 name = "libc"
