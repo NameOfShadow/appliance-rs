@@ -1,9 +1,11 @@
+mod build_plan;
 mod commands;
 mod dev_exec;
 mod dev_protocol;
 mod guest;
 mod host;
 mod image;
+mod scaffold;
 mod ui;
 use host::{Format, Options};
 mod cache;
@@ -155,6 +157,7 @@ impl Project {
                 "backend-sha256",
                 "platform",
                 "builder",
+                "sdk",
                 "binaries",
                 "command-set",
                 "busybox-applets",
@@ -194,15 +197,22 @@ impl Project {
         if p.get("format")? != "1" || p.get("platform")? != VERSION {
             return Err("unsupported manifest format or platform version".into());
         }
-        for k in ["name", "builder"] {
-            if !valid_name(p.get(k)?) {
-                return Err(format!("invalid {k}").into());
+        match p.values.get("sdk").map(String::as_str) {
+            Some("rust") if p.values.contains_key("binaries") => {
+                return Err(
+                    "declare Rust binaries in the system spec when sdk = \"rust\" is set".into(),
+                );
+            }
+            Some("rust") | None => {}
+            Some(_) => return Err("only sdk = \"rust\" is supported".into()),
+        }
+        for (key, value) in [("name", p.get("name")?), ("builder", p.builder()?)] {
+            if !valid_name(value) {
+                return Err(format!("invalid {key}").into());
             }
         }
-        for b in p.guest_binaries()? {
-            if !valid_name(b) {
-                return Err("invalid binaries list".into());
-            }
+        if !p.typed_spec() && p.guest_binaries()?.into_iter().any(|bin| !valid_name(bin)) {
+            return Err("invalid binaries list".into());
         }
         if p.get("target")? != "x86_64-unknown-linux-musl" {
             return Err("only x86_64-unknown-linux-musl is supported".into());
@@ -244,6 +254,19 @@ impl Project {
     fn output(&self) -> PathBuf {
         self.root.join(".appliance")
     }
+    fn typed_spec(&self) -> bool {
+        self.values.get("sdk").is_some_and(|value| value == "rust")
+    }
+    fn builder(&self) -> Result<&str> {
+        if self.typed_spec() {
+            Ok(self
+                .values
+                .get("builder")
+                .map_or("build-spec", String::as_str))
+        } else {
+            self.get("builder")
+        }
+    }
     fn guest_binaries(&self) -> Result<Vec<&str>> {
         let value = self.get("binaries")?;
         Ok(if value.is_empty() {
@@ -275,118 +298,6 @@ impl Project {
             Ok(self.root.join(k))
         }
     }
-}
-fn create(args: &[String]) -> Result<()> {
-    let mut positional = Vec::new();
-    let mut template = "minimal";
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--template" {
-            template = args
-                .get(i + 1)
-                .ok_or("--template requires minimal, router or firewall")?;
-            i += 2;
-        } else {
-            positional.push(args[i].clone());
-            i += 1;
-        }
-    }
-    if !["minimal", "router", "firewall"].contains(&template) {
-        return Err("unknown template".into());
-    }
-    let args = &positional;
-    if args.is_empty() || args.len() > 2 || !valid_name(&args[0]) {
-        return Err(
-            "usage: appliance new NAME [DIRECTORY] [--template minimal|router|firewall]".into(),
-        );
-    }
-    let name = &args[0];
-    let destination = env::current_dir()?.join(args.get(1).unwrap_or(name));
-    if destination.exists() || destination.symlink_metadata().is_ok() {
-        return Err("destination already exists".into());
-    }
-    ui::section(&format!("New project / {template}"));
-    let os = backend()?;
-    // Resolve before making the destination; never write into an existing project.
-    let template_dir = os.join("examples/user-appliance");
-    let spec = fs::read_to_string(template_dir.join("src/bin/build-spec.rs"))?
-        .replace("hello-appliance", name);
-    let hello = fs::read_to_string(template_dir.join("src/bin/appliance-hello.rs"))?;
-    fs::create_dir_all(destination.parent().ok_or("invalid destination")?)?;
-    fs::create_dir(&destination)?;
-    fs::create_dir_all(destination.join("src/bin"))?;
-    fs::create_dir_all(destination.join("assets"))?;
-    fs::write(
-        destination.join("Cargo.toml"),
-        format!(
-            "[package]\nname = {}\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.88\"\n\n[workspace]\n\n[dependencies]\nappliance-sdk = {{ path = {} }}\n\n[profile.release]\npanic = \"abort\"\nstrip = true\nlto = true\ncodegen-units = 1\n",
-            quote(name),
-            quote(".appliance/sdk")
-        ),
-    )?;
-    let pin = cache::pin(&os);
-    let backend_reference = if pin.is_some() {
-        format!("cache:{VERSION}")
-    } else {
-        os.to_str().ok_or("non UTF-8 backend")?.to_owned()
-    };
-    let manifest = format!(
-        "format = 1\nname = {}\nplatform = {}\nbackend = {}\nbuilder = \"build-spec\"\nbinaries = \"appliance-hello\"\ntarget = \"x86_64-unknown-linux-musl\"\nkernel = \"auto\"\nprofile = \"minimal\"\nmemory = \"256\"\ncpus = \"2\"\nadapters = \"1\"\n",
-        quote(name),
-        quote(VERSION),
-        quote(&backend_reference)
-    );
-    let manifest = if let Some(hash) = pin {
-        format!("{manifest}backend-sha256 = \"{hash}\"\n")
-    } else {
-        manifest
-    };
-    sdk_bridge(&destination, &os)?;
-    let manifest = format!("{manifest}command-set = \"standard\"\n");
-    let profile = match template {
-        "router" => "network",
-        "firewall" => "firewall",
-        _ => "minimal",
-    };
-    let spec = if template != "minimal" {
-        spec.replace(".interface(NetworkInterface::dhcp_default(\"eth0\"))", ".interface(NetworkInterface::dhcp_default(\"eth0\"))\n        .interface(NetworkInterface::static_ipv4(\"eth1\", \"192.168.20.1/24\")?)")
-    } else {
-        spec
-    };
-    let manifest = manifest.replace("profile = \"minimal\"", &format!("profile = \"{profile}\""));
-    let manifest = if template != "minimal" {
-        manifest.replace("adapters = \"1\"", "adapters = \"2\"")
-    } else {
-        manifest
-    };
-    fs::write(destination.join("appliance.toml"), manifest)?;
-    fs::write(destination.join("src/bin/build-spec.rs"), spec)?;
-    fs::write(destination.join("src/bin/appliance-hello.rs"), hello)?;
-    fs::write(
-        destination.join("assets/banner.txt"),
-        format!("Welcome to {name}!\n"),
-    )?;
-    fs::write(destination.join(".gitignore"), "/target/\n/.appliance/\n")?;
-    fs::write(
-        destination.join("README.md"),
-        format!(
-            "# {name}\n\nRun `appliance doctor`, `appliance build`, then `appliance run`.\nEdit src/bin/build-spec.rs to describe the OS and assets/ for files.\nAdd guest binaries to the comma-separated binaries setting in appliance.toml.\nThe platform version is described in appliance.toml. Run appliance prepare after cloning to restore the generated SDK link.\n"
-        ),
-    )?;
-    ui::line("Created", format!("{name} at {}", destination.display()));
-    ui::line(
-        "Next",
-        format!(
-            "cd '{}'",
-            destination
-                .display()
-                .to_string()
-                .replace(char::from(39), "'\\''")
-        ),
-    );
-    ui::line("Next", "appliance doctor --build");
-    ui::line("Next", "appliance build");
-    Ok(())
 }
 fn cargo(p: &Project, bins: &[&str], guest: bool) -> Result<()> {
     let mut c = Command::new("cargo");
@@ -492,10 +403,29 @@ fn build(p: &Project, o: Options) -> Result<()> {
             );
         }
     }
-    ui::line("Compile", format!("host builder and {target} guest"));
-    cargo(p, &[p.get("builder")?], false)?;
-    let binaries = p.guest_binaries()?;
+    if p.typed_spec() && !scaffold::supports_typed_spec(&os) {
+        return Err(
+            "this backend lacks Rust system spec support; use a backend with the typed SDK".into(),
+        );
+    }
+    ui::line("Compile", "Host system spec");
+    let builder = p.builder()?;
+    cargo(p, &[builder], false)?;
+    let hook = p.root.join("target/release").join(builder);
+    let plan = p
+        .typed_spec()
+        .then(|| build_plan::BuildPlan::discover(&hook, &p.root))
+        .transpose()?;
+    let binaries: Vec<_> = if let Some(plan) = &plan {
+        plan.targets().collect()
+    } else {
+        p.guest_binaries()?
+    };
     if !binaries.is_empty() {
+        ui::line(
+            "Compile",
+            format!("Guest binaries for {target}: {}", binaries.join(", ")),
+        );
         cargo(p, &binaries, true)?;
     }
     let mut kernel = p.kernel()?;
@@ -539,13 +469,21 @@ fn build(p: &Project, o: Options) -> Result<()> {
     if !kernel.is_file() {
         return Err(format!("kernel not found: {}", kernel.display()).into());
     }
-    let hook = p.root.join("target/release").join(p.get("builder")?);
     ui::line("Image", "Assemble guest filesystem and bootable ISO");
-    run(Command::new(os.join("scripts/build/build-initramfs.sh"))
+    let mut assemble = Command::new(os.join("scripts/build/build-initramfs.sh"));
+    assemble
         .env_remove("CARGO_TARGET_DIR")
+        .env_remove("APPLIANCE_TYPED_BUILD_PLAN")
+        .env_remove("APPLIANCE_SYSTEM_SPEC_DIR")
         .env("APPLIANCE_OUTPUT_DIR", &out)
         .env("APPLIANCE_APPLETS", commands.list())
-        .env("APPLIANCE_ROOTFS_HOOK", hook))?;
+        .env("APPLIANCE_ROOTFS_HOOK", hook);
+    if let Some(plan) = &plan {
+        assemble
+            .env("APPLIANCE_TYPED_BUILD_PLAN", plan.wire())
+            .env("APPLIANCE_SYSTEM_SPEC_DIR", &p.root);
+    }
+    run(&mut assemble)?;
     commands.validate(&out.join("rootfs"))?;
     ui::line("OK", "Guest commands and boot dependencies verified");
     let iso = out.join("iso-root");
@@ -588,7 +526,7 @@ fn build(p: &Project, o: Options) -> Result<()> {
             String::from_utf8_lossy(&output.stdout).trim()
         ));
     }
-    for bin in p.guest_binaries()? {
+    for bin in binaries {
         provenance.push_str(&format!(
             "binary.{bin}={}\n",
             digest(
@@ -1186,6 +1124,7 @@ fn dispatch() -> Result<()> {
                 | "build"
                 | "doctor"
                 | "new"
+                | "add"
                 | "run"
                 | "stop"
                 | "prepare"
@@ -1198,7 +1137,8 @@ fn dispatch() -> Result<()> {
         return Ok(());
     }
     match args.first().map(String::as_str).unwrap_or("help") {
-        "new" => create(&args[1..]),
+        "new" => scaffold::create(&args[1..]),
+        "add" => scaffold::add(&Project::load()?, &args[1..]),
         "commands" if args.len()==1 => commands::Selection::show(&Project::load()?),
         "backend" => match args.get(1).map(String::as_str) {
             Some("export") if args.len()==3=>export_backend(&args[2]),

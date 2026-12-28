@@ -155,6 +155,12 @@ esac
     }
     assert!(!text.contains(['\r', '\x1b']));
     ok(fresh);
+    assert!(root.0.join("standalone/src/bin/build-spec.rs").is_file());
+    assert!(
+        root.0
+            .join("standalone/src/bin/appliance-hello.rs")
+            .is_file()
+    );
     let sdk = root
         .0
         .join("standalone/.appliance/sdk")

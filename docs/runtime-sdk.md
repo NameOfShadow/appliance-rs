@@ -1,5 +1,9 @@
 # Runtime SDK
 
+Use the SDK from a Rust system spec to declare guest configuration and from
+guest code to interact with the running appliance. To declare Cargo targets
+and prebuilt executables, see the [CLI project guide](cli.md#add-a-rust-tool-and-a-startup-service).
+
 ## Service supervision
 
 ```rust

@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -74,6 +74,7 @@ fn incompatible_manifests_fail_before_building() {
         original.replace("format = 1", "format = 99"),
         format!("{original}\nname = \"duplicate\"\n"),
         format!("{original}\nunknown = \"value\"\n"),
+        format!("{original}\nbinaries = \"duplicate-declaration\"\n"),
         original.replace("adapters = \"1\"", "adapters = \"9\""),
     ] {
         fs::write(&manifest, replacement).unwrap();
@@ -570,4 +571,93 @@ fn commands_report_selected_links_and_reject_an_unavailable_applet() {
     assert!(String::from_utf8_lossy(&list().stderr).contains("essential guest applet sh"));
     fs::write(path, format!("{text}busybox-applets = \"nonexistent\"\n")).unwrap();
     assert!(!list().status.success());
+}
+
+#[test]
+fn typed_project_scaffolds_components_without_editing_registrations() {
+    let root = Folder::new();
+    let out = cli(
+        &root,
+        &[
+            "new",
+            "--name",
+            "compact",
+            "--directory",
+            "custom",
+            "--sdk",
+            "rust",
+            "--non-interactive",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let project = root.0.join("custom");
+    let entries: std::collections::BTreeSet<_> = fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ".appliance",
+            ".gitignore",
+            "Cargo.toml",
+            "appliance.toml",
+            "system.rs"
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    );
+    let manifest = fs::read(project.join("appliance.toml")).unwrap();
+    let cargo = fs::read(project.join("Cargo.toml")).unwrap();
+    let spec = fs::read(project.join("system.rs")).unwrap();
+    assert!(String::from_utf8_lossy(&manifest).contains("sdk = \"rust\""));
+    assert!(String::from_utf8_lossy(&spec).contains("appliance_sdk::build::run(system)"));
+
+    let add = |cwd: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .current_dir(cwd)
+            .arg("add")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let command = add(&project, &["command", "sample"]);
+    assert!(command.status.success());
+    let output = String::from_utf8(command.stdout).unwrap();
+    assert!(output.contains("path = \"commands/sample.rs\""));
+    assert!(output.contains("CommandSpec::rust_binary(\"sample\", \"sample\")"));
+    assert!(!project.join("services").exists());
+    let sample = project.join("commands/sample.rs");
+    fs::write(&sample, "// user content\n").unwrap();
+    for args in [
+        vec!["command", "sample"],
+        vec!["command", "sample", "--layout", "module"],
+        vec!["service", "sample"],
+        vec!["command", "../sample"],
+    ] {
+        assert!(!add(&project, &args).status.success(), "{args:?}");
+    }
+    assert_eq!(fs::read_to_string(sample).unwrap(), "// user content\n");
+
+    let service = add(
+        &project.join("commands"),
+        &["service", "worker", "--layout", "module"],
+    );
+    assert!(service.status.success());
+    let output = String::from_utf8(service.stdout).unwrap();
+    assert!(output.contains("path = \"services/worker/main.rs\""));
+    assert!(output.contains("ServiceSpec::restart(\"worker\", \"/usr/bin/worker\")"));
+    assert!(project.join("services/worker/implementation.rs").is_file());
+    assert_eq!(fs::read(project.join("Cargo.toml")).unwrap(), cargo);
+    assert_eq!(fs::read(project.join("system.rs")).unwrap(), spec);
+    assert_eq!(fs::read(project.join("appliance.toml")).unwrap(), manifest);
+
+    assert!(cli(&root, &["new", "--non-interactive"]).status.success());
+    assert!(root.0.join("my-appliance/system.rs").is_file());
+    assert!(!cli(&root, &["new", "--sdk", "python"]).status.success());
 }

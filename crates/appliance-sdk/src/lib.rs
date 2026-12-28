@@ -1,3 +1,4 @@
+pub mod build;
 pub mod migration;
 pub use migration::MigrationSpec;
 pub mod control;
@@ -906,14 +907,25 @@ impl RootfsFile {
 pub struct CommandSpec {
     name: String,
     source: PathBuf,
+    rust_target: Option<String>,
 }
 
 impl CommandSpec {
+    /// Installs a prebuilt, guest-compatible executable.
     pub fn new(name: impl Into<String>, source: impl Into<PathBuf>) -> Self {
         Self {
             name: name.into(),
             source: source.into(),
+            rust_target: None,
         }
+    }
+
+    /// Declares a Cargo binary for the CLI to cross-compile and install.
+    pub fn rust_binary(name: impl Into<String>, target: impl Into<String>) -> Self {
+        let target = target.into();
+        let mut command = Self::cargo_release(name, &target);
+        command.rust_target = Some(target);
+        command
     }
 
     /// Points at `target/x86_64-unknown-linux-musl/release/{binary}` relative
@@ -1114,6 +1126,14 @@ impl ApplianceSpec {
         let mut command_names = HashSet::new();
         for command in &self.commands {
             validate_name(command.name(), "command")?;
+            if let Some(target) = &command.rust_target {
+                validate_name(target, "Cargo binary target")?;
+                if !target.as_bytes()[0].is_ascii_alphanumeric() || target.contains('.') {
+                    return Err(SpecError::new(format!(
+                        "invalid Cargo binary target {target:?}"
+                    )));
+                }
+            }
             if command.source().as_os_str().is_empty() {
                 return Err(SpecError::new(format!(
                     "command {} has an empty source path",

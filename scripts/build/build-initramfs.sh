@@ -63,7 +63,11 @@ if [[ -n "${APPLIANCE_ROOTFS_HOOK:-}" ]]; then
     exit 1
   fi
   echo "Applying appliance SDK spec: $APPLIANCE_ROOTFS_HOOK"
-  "$APPLIANCE_ROOTFS_HOOK" "$ROOT"
+  if [[ -n "${APPLIANCE_SYSTEM_SPEC_DIR:-}" ]]; then
+    (cd -- "$APPLIANCE_SYSTEM_SPEC_DIR" && "$APPLIANCE_ROOTFS_HOOK" "$ROOT")
+  else
+    "$APPLIANCE_ROOTFS_HOOK" "$ROOT"
+  fi
 fi
 
 # Preserve baked defaults for explicit application/config migrations after bind mounts.

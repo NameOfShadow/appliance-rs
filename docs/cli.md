@@ -71,72 +71,86 @@ image tools. Set `APPLIANCE_USE_NIX=0` to disable fallback or `1` to
 allow it on another Linux distribution. QEMU needs xorriso and mke2fs
 on the host.
 
-## How the CLI builds your appliance
+## Start a Rust project
 
-`appliance` runs on the host. It reads `appliance.toml`, links the cached SDK
-at `.appliance/sdk`, compiles the host program `src/bin/build-spec.rs` and
-cross-compiles your guest binaries for Linux x86_64 musl. The builder uses the
-SDK to populate a root filesystem. The backend packages it with BusyBox,
-the Rust init process and a kernel into a GRUB ISO. At boot, init configures
-networking, mounts storage and starts services.
-
-## Add a Rust tool and a startup service
-
-Create a separate example with two network adapters.
+Use `appliance new` in a terminal to enter a project name. Press Enter to
+use `my-appliance`. For scripts, supply a name and directory explicitly or
+use `--non-interactive` to accept defaults.
 
 ```sh
-appliance new lab-router --template router
+appliance new --name lab-router --directory lab-router --template router --sdk rust --non-interactive
 cd lab-router
 ```
 
-Create `src/bin/labtool.rs` in the generated project.
+`appliance.toml` holds project metadata, backend pins, and VM and kernel
+settings. `system.rs` is the host Rust entry point. It describes networking,
+storage, services, and files using the same SDK types that guest init reads.
+Split it into ordinary Rust modules as the specification grows. Create
+`assets/` when you have files to include. The CLI restores the SDK at
+`.appliance/sdk` through `appliance prepare` or `appliance build`.
 
-```rust
-fn main() {
-    let host = std::fs::read_to_string("/etc/hostname").unwrap();
-    println!("LABTOOL-OK {}", host.trim());
-}
-```
+During a build, the CLI compiles the Rust system spec, reads its plan, and
+cross-compiles the declared Cargo binaries for Linux x86_64 musl. The SDK
+applies the spec to the guest filesystem. The CLI assembles the bootable
+image and handles export. Keep the spec deterministic because the CLI
+evaluates it for planning and again for installation. Use standard error for
+diagnostic output from the spec. Standard output carries the build plan.
 
-In `appliance.toml`, replace the existing values of these keys. Keep the
-generated platform and backend pins. The project name identifies the VM.
-The string passed to `ApplianceSpec::new` sets the guest name.
+Existing projects with `builder` and `binaries` keep that workflow and their
+current files. When an older backend is selected, `appliance new NAME` can
+still generate the legacy project for it. Explicit `--sdk rust` requires a
+backend with the typed system-spec entry point.
 
-```toml
-binaries = "appliance-hello,labtool"
-memory = "384"
-cpus = "1"
-adapters = "2"
-```
+## Add a Rust tool and a startup service
 
-In `src/bin/build-spec.rs`, insert the following calls immediately after
-`.source_root(...)` in the existing builder chain.
-
-```rust
-.command(CommandSpec::cargo_release("labtool", "labtool"))
-.service(ServiceSpec::once("labtest", "/usr/bin/labtool"))
-```
-
-Keep DHCP on `eth0`. Replace the existing `eth1` call with this line.
-
-```rust
-.interface(NetworkInterface::static_ipv4("eth1", "192.168.46.1/24")?)
-```
+Run these commands from a Rust SDK project.
 
 ```sh
-appliance doctor --build
-appliance build
-appliance export lab-router.iso
-appliance export lab-router.ova
-appliance run --provider virtualbox
+appliance add command labtool
+appliance add service worker --layout module
 ```
 
-Look for `LABTOOL-OK lab-router` on the guest console. Use
-`appliance stop --timeout 20` from the project directory to request shutdown.
-The CLI can force power off after the timeout, so save guest data first.
-The router template configures interfaces. Supply forwarding and firewall
-policy yourself. Choose `appliance run --provider qemu` for QEMU instead.
-Use guest `poweroff` to end a QEMU session.
+The command creates `commands/labtool.rs`. The service creates
+`services/worker/main.rs` and `services/worker/implementation.rs`. Either
+component accepts `--layout file` or `--layout module`. The CLI creates
+component directories on first use and reports the registrations to add.
+Existing files are preserved.
+
+Give each component a Cargo binary target in `Cargo.toml`.
+
+```toml
+[[bin]]
+name = "labtool"
+path = "commands/labtool.rs"
+
+[[bin]]
+name = "worker"
+path = "services/worker/main.rs"
+```
+
+Add these declarations to the `ApplianceSpec` chain in `system.rs`.
+
+```rust
+.command(CommandSpec::rust_binary("labtool", "labtool"))
+.command(CommandSpec::rust_binary("worker", "worker"))
+.service(ServiceSpec::restart("worker", "/usr/bin/worker"))
+```
+
+The first argument to `rust_binary` is the installed command under
+`/usr/bin`. The second is the Cargo binary target. For a guest-compatible
+prebuilt executable, use `CommandSpec::new("helper", "assets/helper")`.
+Relative source paths resolve from the `source_root` set in the spec.
+Dynamic binaries need their guest loader and shared libraries.
+
+```sh
+appliance build
+appliance export lab-router.iso
+appliance run --provider qemu
+```
+
+The router template starts with DHCP on `eth0` and a static address on
+`eth1`. Configure forwarding and firewall rules for your deployment.
+Use guest `poweroff` to end the QEMU session.
 
 ## Backend and cache
 
@@ -171,14 +185,14 @@ publishers you trust because the build runs their code.
 `appliance new NAME [DIRECTORY]` accepts `--template minimal`, `router` or
 `firewall`. The latter two set DHCP on eth0 and 192.168.20.1/24 on eth1,
 with a second internal VirtualBox network or a separate QEMU user network.
-Application files belong under `assets/`. The builder installs selected files
-and commands. For dynamic ELF binaries, supply the shared libraries as well
-as the loader. Scripts need a guest interpreter.
+Declare application files and commands in the Rust spec. Scripts need a
+guest interpreter.
 
 The v1 manifest accepts integer `format = 1` and plain double-quoted string
 values without escapes. Tables, arrays, duplicate keys and unknown keys fail.
-`builder` names a host binary. `binaries` lists comma-separated guest targets
-or an empty string. Keep `target = "x86_64-unknown-linux-musl"`.
+`sdk = "rust"` reads target declarations from the Rust system spec. Legacy
+manifests use `builder` for the host binary and `binaries` for a
+comma-separated guest target list. Keep `target = "x86_64-unknown-linux-musl"`.
 CPU count ranges from 1 to 64 and memory from 64 to 1048576 MiB.
 `adapters` selects 1 to 8 NICs.
 
@@ -240,7 +254,7 @@ Set the following optional keys in appliance.toml.
 ```toml
 command-set = "custom"
 busybox-applets = "ping,uname"
-required-commands = "ping,appliance-hello"
+required-commands = "ping,labtool"
 ```
 
 The default command set is standard. It links every applet compiled into the

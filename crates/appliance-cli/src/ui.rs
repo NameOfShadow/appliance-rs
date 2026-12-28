@@ -55,7 +55,8 @@ pub fn help(focus: Option<&str>) {
         (
             "Project",
             &[
-                "new NAME [DIRECTORY] [--template minimal|router|firewall]",
+                "new [NAME] [DIRECTORY] [--name NAME] [--directory DIRECTORY] [--template minimal|router|firewall] [--sdk rust] [--non-interactive]",
+                "add command|service NAME [--layout file|module]",
                 "doctor [--build] [--run] [--format iso|ova|both] [--provider virtualbox|qemu]",
                 "prepare",
                 "commands",
