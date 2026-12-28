@@ -34,16 +34,27 @@ ln -s /run/lock "$ROOT/var/lock"
 install -m 0755 "build/cargo/$TARGET/release/appliance-init" "$ROOT/init"
 install -m 0755 "$BUSYBOX" "$ROOT/bin/busybox"
 ln -s ../init "$ROOT/bin/appliance-net"
+for entry in appliance-access appliance-login appliance-session; do
+  ln -s ../init "$ROOT/bin/$entry"
+done
 # Select links only from the compiled applets, before installing project files.
 applets=$("$BUSYBOX" --list)
+for applet in login getty mkpasswd; do
+  if ! grep -Fxq "$applet" <<< "$applets"; then
+    echo "BusyBox lacks $applet for secure console access; rebuild BusyBox or install the matching backend" >&2
+    exit 1
+  fi
+done
 while IFS= read -r applet; do
   [[ -n "$applet" && "$applet" != */* && "$applet" != . && "$applet" != .. ]] || exit 1
-  if [[ -z "${APPLIANCE_APPLETS:-}" || " $APPLIANCE_APPLETS " == *" $applet "* ]]; then
+  if [[ "$applet" == login || -z "${APPLIANCE_APPLETS:-}" || " $APPLIANCE_APPLETS " == *" $applet "* ]]; then
     ln -s busybox "$ROOT/bin/$applet"
   fi
 done <<< "$applets"
 printf 'appliance-os\n' > "$ROOT/etc/hostname"
-printf 'root:x:0:0:root:/root:/bin/sh\n' > "$ROOT/etc/passwd"
+printf 'root:!:0:0:root:/root:/bin/false\n' > "$ROOT/etc/passwd"
+printf 'root:!:0:0:99999:7:::\n' > "$ROOT/etc/shadow"
+chmod 0600 "$ROOT/etc/shadow"
 install -m 0644 config/services.conf "$ROOT/etc/appliance/services.conf"
 install -m 0644 config/network.conf "$ROOT/etc/appliance/network.conf"
 install -m 0644 config/storage.conf "$ROOT/etc/appliance/storage.conf"

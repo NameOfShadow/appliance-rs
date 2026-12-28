@@ -38,7 +38,9 @@ values support UTF-8 except NUL.
 
 ## Local control
 
-The SDK uses a root-owned Unix socket.
+The SDK uses a root-owned Unix socket with kernel peer authorization.
+Enrolled administrators can control application services. See the
+[guest access guide](guest-access.md) for account and access operations.
 
 ```rust
 let status = appliance_sdk::control::service_request("status", "worker")?;

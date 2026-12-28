@@ -150,7 +150,8 @@ appliance run --provider qemu
 
 The router template starts with DHCP on `eth0` and a static address on
 `eth1`. Configure forwarding and firewall rules for your deployment.
-Use guest `poweroff` to end the QEMU session.
+Use `appliance-access poweroff` from an enrolled administrator session to end
+the QEMU session. See the [guest access guide](guest-access.md) for first boot.
 
 ## Backend and cache
 

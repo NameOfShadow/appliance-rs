@@ -13,6 +13,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let appliance = ApplianceSpec::new("runtime-check")
         .source_root(env!("CARGO_MANIFEST_DIR"))
+        .identity(IdentitySpec::new(
+            "Appliance OS",
+            env!("CARGO_PKG_VERSION"),
+            "runtime-check",
+        ))
         .interface(NetworkInterface::dhcp_default("eth0"))
         .storage(StorageSpec::optional_ext4([
             "/dev/vda1",
@@ -43,6 +48,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .restart_delay(2),
         )
         .persistent_directory("/opt/platform/state")
+        .file(
+            RootfsFile::new("assets/banner.txt", "/opt/platform/state/check.txt", 0o644)
+                .owner(1000, 1000),
+        )
+        .file(
+            RootfsFile::new("assets/banner.txt", "/opt/platform/state/acpi.txt", 0o644)
+                .owner(1000, 1000),
+        )
         .file(RootfsFile::new(
             "assets/banner.txt",
             "/opt/platform/state/seed.txt",

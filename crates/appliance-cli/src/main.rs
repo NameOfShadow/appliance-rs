@@ -623,7 +623,7 @@ fn vm(p: &Project, action: &str, recreate: bool) -> Result<()> {
     }
     run(&mut c)
 }
-fn qemu(p: &Project, development: bool) -> Result<()> {
+fn qemu(p: &Project, development: bool, enroll: Option<&str>) -> Result<()> {
     let out = p.output();
     let image = out.join("image.iso");
     if !image.is_file() {
@@ -707,11 +707,14 @@ fn qemu(p: &Project, development: bool) -> Result<()> {
     } else {
         None
     };
-    let boot_args = if development {
-        "console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=5 appliance.dev_exec=1"
-    } else {
-        "console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=5"
-    };
+    let mut boot_args = String::from("console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=5");
+    if development {
+        boot_args.push_str(" appliance.dev_exec=1");
+    }
+    if let Some(account) = enroll {
+        boot_args.push_str(" appliance.enroll=");
+        boot_args.push_str(account);
+    }
     command
         .args([
             "-machine",
@@ -727,7 +730,7 @@ fn qemu(p: &Project, development: bool) -> Result<()> {
         .arg(boot.join("initramfs.cpio.gz"))
         .args([
             "-append",
-            boot_args,
+            &boot_args,
             "-drive",
             &format!("file={},format=raw,if=virtio", disk.display()),
             "-netdev",
@@ -1155,12 +1158,24 @@ fn dispatch() -> Result<()> {
             let mut provider = "virtualbox";
             let mut recreate = false;
             let mut development = false;
+            let mut enroll = None;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
                     "--dev-exec" => {
                         development = true;
                         i += 1;
+                    }
+                    "--enroll" if enroll.is_none() => {
+                        let account = args.get(i + 1).ok_or("--enroll requires an account name")?;
+                        if account.len() > 32 || account == "root"
+                            || !account.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                            || !account.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
+                        {
+                            return Err("invalid enrollment account name".into());
+                        }
+                        enroll = Some(account.as_str());
+                        i += 2;
                     }
                     "--recreate" => {
                         recreate = true;
@@ -1180,13 +1195,13 @@ fn dispatch() -> Result<()> {
                 }
             }
             let p = Project::load()?;
-            if development && provider != "qemu" {
-                return Err("--dev-exec requires --provider qemu".into());
+            if (development || enroll.is_some()) && provider != "qemu" {
+                return Err("--dev-exec and --enroll require --provider qemu".into());
             }
             ui::line("Start",format!("{} via {provider}",p.get("name")?));
             match provider {
                 "virtualbox" => { vm(&p,"create",recreate)?;ui::line("OK","VirtualBox started");ui::line("Next","appliance stop --timeout 20");Ok(()) },
-                "qemu" => { qemu(&p, development)?; ui::line("OK","QEMU exited");Ok(()) },
+                "qemu" => { qemu(&p, development, enroll)?; ui::line("OK","QEMU exited");Ok(()) },
                 _=>Err("unknown VM provider".into()),
             }
         }

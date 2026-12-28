@@ -67,7 +67,7 @@ pub fn help(focus: Option<&str>) {
         (
             "Virtual machines",
             &[
-                "run [--provider virtualbox|qemu] [--recreate] [--dev-exec]",
+                "run [--provider virtualbox|qemu] [--recreate] [--dev-exec] [--enroll ACCOUNT]",
                 "exec [--timeout SECONDS] -- COMMAND [ARG ...]",
                 "stop [--force] [--timeout SECONDS]",
                 "remove",

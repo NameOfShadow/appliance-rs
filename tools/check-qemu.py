@@ -1,4 +1,4 @@
-import argparse,os,subprocess,selectors,time,shutil,tempfile,select,json
+import argparse,os,subprocess,selectors,time,shutil,tempfile,select,json,secrets
 from pathlib import Path
 parser=argparse.ArgumentParser(description="Boot the runtime workload and check services, DHCP, persistence and ACPI across kernel profiles")
 parser.add_argument("--project",type=Path,required=True,help="built runtime-check project directory")
@@ -14,8 +14,12 @@ disk=Path(work.name)/"check-data.raw"
 with disk.open("wb") as f:f.truncate(128*1024*1024)
 subprocess.run(["mke2fs","-q","-t","ext4","-F",str(disk)],check=True)
 log=open(VA/".appliance/qemu-check.log","wb")
+password=secrets.token_urlsafe(24).encode()
+def public(data):
+ if password in data:raise RuntimeError("guest echoed a test credential")
+ return data
 class Guest:
- def __init__(self,kernel=KERNEL):
+ def __init__(self,kernel=KERNEL,enroll=False):
   log.write(('\nBOOT '+kernel.name+'\n').encode());log.flush()
   self.qmp=Path(work.name)/'qmp'
   for suffix in ['.in','.out']:
@@ -23,17 +27,34 @@ class Guest:
   self.qmp_in=os.open(str(self.qmp)+'.in',os.O_RDWR|os.O_NONBLOCK)
   self.qmp_out=os.open(str(self.qmp)+'.out',os.O_RDWR|os.O_NONBLOCK)
   self.qmp_buffer=b''
-  self.p=subprocess.Popen([QEMU,'-machine','accel=tcg','-m','256','-smp','2','-kernel',str(kernel),'-initrd',str(VA/'.appliance/initramfs.cpio.gz'),'-append','console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=4','-drive',f'file={disk},format=raw,if=virtio','-netdev','user,id=net0','-device','virtio-net-pci,netdev=net0','-display','none','-serial','stdio','-monitor','none','-qmp',f'pipe:{self.qmp}','-no-reboot'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+  self.enroll=enroll
+  boot="console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=4"
+  if enroll:boot+=" appliance.enroll=admin"
+  self.p=subprocess.Popen([QEMU,'-machine','accel=tcg','-m','256','-smp','2','-kernel',str(kernel),'-initrd',str(VA/'.appliance/initramfs.cpio.gz'),'-append',boot,'-drive',f'file={disk},format=raw,if=virtio','-netdev','user,id=net0','-device','virtio-net-pci,netdev=net0','-display','none','-serial','stdio','-monitor','none','-qmp',f'pipe:{self.qmp}','-no-reboot'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
   self.sel=selectors.DefaultSelector();self.sel.register(self.p.stdout,selectors.EVENT_READ);self.buffer=b''
  def wait(self,word,timeout=40):
   end=time.monotonic()+timeout
   while word not in self.buffer:
-   if time.monotonic()>end:raise RuntimeError(f'timeout waiting for {word!r}: {self.buffer[-3000:]!r}')
+   if time.monotonic()>end:raise RuntimeError(f'timeout waiting for {word!r}: {public(self.buffer)[-3000:]!r}')
    if self.sel.select(.2):
     chunk=os.read(self.p.stdout.fileno(),65536)
-    if not chunk:raise RuntimeError('QEMU exited: '+repr(self.buffer[-3000:]))
-    self.buffer+=chunk;log.write(chunk);log.flush()
-  data=self.buffer;self.buffer=b'';return data.decode(errors='replace')
+    if not chunk:raise RuntimeError('QEMU exited: '+repr(public(self.buffer)[-3000:]))
+    self.buffer+=chunk
+  stop=self.buffer.index(word)+len(word)
+  data=public(self.buffer[:stop]);self.buffer=self.buffer[stop:]
+  log.write(data);log.flush()
+  return data.decode(errors='replace')
+ def login(self):
+  if self.enroll:
+   for marker in (b'New password:',b'Confirm password:'):
+    self.wait(marker)
+    self.p.stdin.write(password+b'\n');self.p.stdin.flush()
+   self.wait(b'Enrolled admin')
+  self.wait(b'runtime-check login:')
+  self.p.stdin.write(b'admin\n');self.p.stdin.flush()
+  self.wait(b'Password:')
+  self.p.stdin.write(password+b'\n');self.p.stdin.flush()
+  self.wait(b'$ ')
  def command(self,text,tag):
   self.p.stdin.write((text+f'; echo __DONE_"{tag}"\n').encode());self.p.stdin.flush()
   return self.wait(('__DONE_'+tag+'\r\n').encode())
@@ -68,9 +89,9 @@ class Guest:
   checked=subprocess.run(['e2fsck','-fn',str(disk)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
   print(checked.stdout.decode(errors='replace'));log.write(checked.stdout);log.flush()
   checked.check_returncode()
-g=Guest()
+g=Guest(enroll=True)
 try:
- g.wait(b'appliance:/root#')
+ g.login()
  text=g.command('sleep 2; appliance-hello control status worker; cat /var/log/worker.log; cat /var/log/identity.log; cat /var/log/platform.log; cat /opt/platform/state/seed.txt','INITIAL');print(text);assert 'WORKER_OK env=hello with spaces cwd=/srv' in text;assert 'running' in text;assert '65534' in text;assert 'PLATFORM_IO_OK' in text
  g.p.stdin.write(b'appliance-hello control stop worker\n');g.p.stdin.flush();time.sleep(.5)
  text=g.command('appliance-hello control status worker','STOP');print(text);assert 'stopped' in text
@@ -80,11 +101,11 @@ try:
  text=g.command('echo persisted > /opt/platform/state/check.txt; sync; appliance-net status','NETWORK');print(text);assert '10.0.2.15' in text
  if (VA/'.appliance/rootfs/usr/bin/zerocopy-bench').is_file():
   text=g.command('zerocopy-bench','BENCH');print(text);assert 'buffered:' in text and 'sendfile:' in text
- g.p.stdin.write(b'poweroff\n');g.p.stdin.flush();g.p.wait(timeout=15)
+ g.acpi_poweroff()
 finally:g.close()
 g=Guest()
 try:
- g.wait(b'appliance:/root#')
+ g.login()
  text=g.command('cat /opt/platform/state/check.txt; cat /srv/migration-count','PERSIST');print(text);assert 'persisted\r\n' in text;assert text.count('applied\r\n')==1
  # No explicit sync: the ACPI shutdown path must flush this write.
  text=g.command('echo acpi-persisted > /opt/platform/state/acpi.txt','ACPI_WRITE');print(text)
@@ -92,14 +113,14 @@ try:
 finally:g.close()
 g=Guest()
 try:
- g.wait(b'appliance:/root#')
+ g.login()
  text=g.command('cat /opt/platform/state/acpi.txt; cat /srv/migration-count','ACPI_PERSIST');print(text);assert 'acpi-persisted\r\n' in text;assert text.count('applied\r\n')==1
- g.p.stdin.write(b'poweroff\n');g.p.stdin.flush();assert g.p.wait(timeout=15)==0
+ g.acpi_poweroff()
 finally:g.close()
 for kernel in args.extra_kernel:
  g=Guest(kernel.resolve())
  try:
-  g.wait(b'appliance:/root#')
+  g.login()
   text=g.command('sleep 2; cat /opt/platform/state/acpi.txt; cat /srv/migration-count; appliance-net status','PROFILE');print(kernel.name,text)
   assert 'acpi-persisted\r\n' in text and text.count('applied\r\n')==1
   assert '10.0.2.15' in text

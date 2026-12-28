@@ -19,10 +19,18 @@ pub fn service_request(action: &str, name: &str) -> io::Result<String> {
             "invalid service request",
         ));
     }
+    request(&format!("{action} {name}"))
+}
+
+pub(crate) fn request(message: &str) -> io::Result<String> {
+    request_with_timeout(message, Duration::from_secs(2))
+}
+
+pub(crate) fn request_with_timeout(message: &str, timeout: Duration) -> io::Result<String> {
     let mut socket = UnixStream::connect(SOCKET)?;
-    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-    writeln!(socket, "{action} {name}")?;
+    writeln!(socket, "{message}")?;
     socket.shutdown(std::net::Shutdown::Write)?;
     let mut reply = String::new();
     socket.take(4096).read_to_string(&mut reply)?;

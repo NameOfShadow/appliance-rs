@@ -1,8 +1,11 @@
+pub mod access;
 pub mod build;
 pub mod migration;
 pub use migration::MigrationSpec;
 pub mod control;
 pub mod executable;
+pub mod identity;
+pub use identity::{AccountRole, AccountSpec, GroupSpec, IdentitySpec};
 pub mod zerocopy;
 
 use std::{
@@ -477,6 +480,11 @@ impl ServiceSpec {
         self.options.restart_delay = seconds;
         self
     }
+    /// Run with a declared guest account's primary UID/GID.
+    pub fn run_as(self, account: &AccountSpec) -> Self {
+        self.user(account.uid, account.gid)
+    }
+
     /// Run under numeric guest UID/GID. PID 1 opens logs before dropping identity.
     pub fn user(mut self, uid: u32, gid: u32) -> Self {
         self.options.identity = Some((uid, gid));
@@ -879,6 +887,7 @@ pub struct RootfsFile {
     source: PathBuf,
     destination: PathBuf,
     mode: u32,
+    owner: Option<(u32, u32)>,
 }
 
 impl RootfsFile {
@@ -887,7 +896,14 @@ impl RootfsFile {
             source: source.into(),
             destination: destination.into(),
             mode,
+            owner: None,
         }
+    }
+
+    /// Assigns ownership to a declared guest account and group at image packing.
+    pub fn owner(mut self, uid: u32, gid: u32) -> Self {
+        self.owner = Some((uid, gid));
+        self
     }
 
     pub fn source(&self) -> &Path {
@@ -964,15 +980,16 @@ impl CommandSpec {
 
 pub mod prelude {
     pub use crate::{
-        ApplianceSpec, CommandSpec, Ipv4Cidr, MigrationSpec, NetworkConfig, NetworkInterface,
-        NetworkMode, RootfsFile, ServiceConfig, ServicePolicy, ServiceSpec, StorageConfig,
-        StoragePolicy, StorageSpec,
+        AccountRole, AccountSpec, ApplianceSpec, CommandSpec, GroupSpec, IdentitySpec, Ipv4Cidr,
+        MigrationSpec, NetworkConfig, NetworkInterface, NetworkMode, RootfsFile, ServiceConfig,
+        ServicePolicy, ServiceSpec, StorageConfig, StoragePolicy, StorageSpec,
     };
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApplianceSpec {
     name: String,
+    identity: Option<IdentitySpec>,
     network: NetworkConfig,
     services: ServiceConfig,
     storage: Option<StorageSpec>,
@@ -987,14 +1004,15 @@ impl ApplianceSpec {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            identity: None,
             network: NetworkConfig::default(),
             services: ServiceConfig::new([
                 ServiceSpec::restart("network", "/bin/appliance-net").arg("run"),
                 ServiceSpec::restart("console", "/bin/busybox").args([
                     "setsid",
                     "/bin/cttyhack",
-                    "/bin/sh",
-                    "-i",
+                    "/bin/busybox",
+                    "login",
                 ]),
             ]),
             storage: None,
@@ -1004,6 +1022,11 @@ impl ApplianceSpec {
             persistent: Vec::new(),
             migrations: Vec::new(),
         }
+    }
+
+    pub fn identity(mut self, identity: IdentitySpec) -> Self {
+        self.identity = Some(identity);
+        self
     }
 
     pub fn interface(mut self, interface: NetworkInterface) -> Self {
@@ -1087,6 +1110,9 @@ impl ApplianceSpec {
 
     pub fn validate(&self) -> Result<(), SpecError> {
         validate_name(&self.name, "appliance")?;
+        if let Some(identity) = &self.identity {
+            identity.validate()?;
+        }
         self.network.validate()?;
         self.services.validate()?;
         for (i, path) in self.persistent.iter().enumerate() {
@@ -1159,7 +1185,14 @@ impl ApplianceSpec {
                         | "/etc/appliance/persistent.conf"
                         | "/etc/appliance/migrations.conf"
                         | "/etc/appliance/storage.conf"
+                        | "/etc/appliance/identity.conf"
+                        | "/etc/appliance/ownership.conf"
                         | "/etc/hostname"
+                        | "/etc/os-release"
+                        | "/etc/passwd"
+                        | "/etc/group"
+                        | "/etc/shadow"
+                        | "/etc/motd"
                 )
             ) {
                 return Err(SpecError::new(format!(
@@ -1173,6 +1206,28 @@ impl ApplianceSpec {
                     file.mode(),
                     file.destination().display()
                 )));
+            }
+            if let Some((uid, gid)) = file.owner {
+                let declared = self.identity.as_ref().is_some_and(|identity| {
+                    identity.accounts.iter().any(|account| account.uid == uid)
+                        && identity.groups.iter().any(|group| group.gid == gid)
+                });
+                if !declared
+                    || file.mode() & 0o111 != 0
+                    || ![Path::new("/opt"), Path::new("/srv"), Path::new("/var/lib")]
+                        .iter()
+                        .any(|base| {
+                            file.destination().starts_with(base) && file.destination() != *base
+                        })
+                    || file
+                        .destination()
+                        .to_str()
+                        .is_none_or(|path| path.chars().any(char::is_whitespace))
+                {
+                    return Err(SpecError::new(
+                        "owned files must be non-executable application data with a declared UID and GID",
+                    ));
+                }
             }
             if !destinations.insert(file.destination()) {
                 return Err(SpecError::new(format!(
@@ -1243,8 +1298,28 @@ impl ApplianceSpec {
             }
         }
         fs::create_dir_all(rootfs.join("etc"))?;
-        fs::write(rootfs.join("etc/hostname"), format!("{}\n", self.name))?;
-        write_config_bundle(&rootfs.join("etc/appliance"), bundle)?;
+        let identity = self.identity.clone().unwrap_or_else(|| {
+            IdentitySpec::new("Appliance OS", env!("CARGO_PKG_VERSION"), &self.name)
+        });
+        fs::write(
+            rootfs.join("etc/hostname"),
+            format!("{}\n", identity.hostname),
+        )?;
+        let config = rootfs.join("etc/appliance");
+        write_config_bundle(&config, bundle)?;
+        fs::write(
+            config.join("identity.conf"),
+            identity.render().map_err(std::io::Error::other)?,
+        )?;
+        let ownership = self
+            .files
+            .iter()
+            .filter_map(|file| {
+                file.owner
+                    .map(|(uid, gid)| format!("{uid} {gid} {}\n", file.destination().display()))
+            })
+            .collect::<String>();
+        fs::write(config.join("ownership.conf"), ownership)?;
         for file in &self.files {
             let relative = file
                 .destination()

@@ -47,6 +47,9 @@ impl Selection {
     ) -> Result<Self> {
         let mut links: BTreeSet<String> = CORE.iter().map(|s| s.to_string()).collect();
         let required = names(required)?;
+        if available.contains("login") {
+            links.insert("login".into());
+        }
         match profile {
             "standard" | "minimal" if !extra.is_empty() => {
                 return Err("busybox-applets requires command-set = \"custom\"".into());
@@ -92,7 +95,7 @@ impl Selection {
         let option = |key: &str, default| p.values.get(key).map(String::as_str).unwrap_or(default);
         let excluded = names(option("busybox-exclude", ""))?;
         for name in &excluded {
-            if CORE.contains(&name.as_str()) {
+            if CORE.contains(&name.as_str()) || name == "login" {
                 return Err(format!("cannot exclude essential guest applet {name}").into());
             }
             if available.contains(name) {

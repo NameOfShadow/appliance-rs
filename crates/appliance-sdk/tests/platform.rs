@@ -158,3 +158,49 @@ fn migrations_validate_and_roundtrip() {
             .is_err()
     );
 }
+
+#[test]
+fn identity_roundtrips_and_rejects_privileged_or_ambiguous_accounts() {
+    use appliance_sdk::{
+        AccountRole, AccountSpec, ApplianceSpec, GroupSpec, IdentitySpec, RootfsFile,
+    };
+    let identity = IdentitySpec::new("Test Appliance", "2026.1", "test-host")
+        .console_banner("Private Console")
+        .group(GroupSpec::new("worker", 1200))
+        .account(AccountSpec::new("worker", 1200, 1200, AccountRole::Service))
+        .account(
+            AccountSpec::new("reader", 1300, 1000, AccountRole::Login)
+                .home("/home/read-only")
+                .supplementary_group(1200),
+        );
+    assert_eq!(
+        IdentitySpec::parse(&identity.render().unwrap()).unwrap(),
+        identity
+    );
+    for invalid in [
+        AccountSpec::new("root", 1400, 1000, AccountRole::Login),
+        AccountSpec::new("bad", 0, 1000, AccountRole::Administrator),
+        AccountSpec::new("bad", 1200, 1000, AccountRole::Login),
+        AccountSpec::new("bad", 1400, 65532, AccountRole::Login),
+        AccountSpec::new("bad", 1400, 1000, AccountRole::Login).home("/home/../root"),
+        AccountSpec::new("bad", 1400, 1000, AccountRole::Service).shell("/bin/sh"),
+    ] {
+        assert!(identity.clone().account(invalid).validate().is_err());
+    }
+    let owned = RootfsFile::new("asset", "/opt/test/state.txt", 0o600).owner(1200, 1200);
+    assert!(
+        ApplianceSpec::new("test")
+            .identity(identity.clone())
+            .file(owned)
+            .validate()
+            .is_ok()
+    );
+    let system_file = RootfsFile::new("asset", "/etc/shadow", 0o600).owner(1200, 1200);
+    assert!(
+        ApplianceSpec::new("test")
+            .identity(identity)
+            .file(system_file)
+            .validate()
+            .is_err()
+    );
+}

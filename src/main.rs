@@ -13,6 +13,7 @@ use std::{
 
 use appliance_sdk::{ServiceConfig, ServiceOptions, ServicePolicy, StorageConfig, StoragePolicy};
 
+mod access;
 mod dev_exec;
 mod network;
 mod power;
@@ -164,6 +165,7 @@ fn mount_application_data() {
     }
 }
 fn seed_directory(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     fs::create_dir_all(destination)?;
     if !source.exists() {
         return Ok(());
@@ -173,16 +175,22 @@ fn seed_directory(source: &std::path::Path, destination: &std::path::Path) -> st
         let target = destination.join(entry.file_name());
         let kind = entry.file_type()?;
         if kind.is_symlink() {
-            symlink(fs::read_link(entry.path())?, target)?;
+            symlink(fs::read_link(entry.path())?, &target)?;
+            let owner = fs::symlink_metadata(entry.path())?;
+            std::os::unix::fs::lchown(&target, Some(owner.uid()), Some(owner.gid()))?;
         } else if kind.is_dir() {
             seed_directory(&entry.path(), &target)?;
         } else if kind.is_file() {
-            fs::copy(entry.path(), target)?;
+            fs::copy(entry.path(), &target)?;
+            let owner = entry.metadata()?;
+            std::os::unix::fs::chown(&target, Some(owner.uid()), Some(owner.gid()))?;
         } else {
             return Err(std::io::Error::other("unsupported persistent seed entry"));
         }
     }
-    fs::set_permissions(destination, fs::metadata(source)?.permissions())?;
+    let owner = fs::metadata(source)?;
+    std::os::unix::fs::chown(destination, Some(owner.uid()), Some(owner.gid()))?;
+    fs::set_permissions(destination, owner.permissions())?;
     Ok(())
 }
 
@@ -408,8 +416,8 @@ fn load_services() -> Vec<Service> {
             args: vec![
                 "setsid".into(),
                 "/bin/cttyhack".into(),
-                "/bin/sh".into(),
-                "-i".into(),
+                "/init".into(),
+                "--console-login".into(),
             ],
             finished: false,
             child_pid: None,
@@ -637,12 +645,12 @@ fn open_service_control() -> Option<std::os::unix::net::UnixListener> {
     use std::os::unix::fs::PermissionsExt;
     let result = (|| -> std::io::Result<_> {
         fs::create_dir_all("/run/appliance")?;
-        fs::set_permissions("/run/appliance", fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions("/run/appliance", fs::Permissions::from_mode(0o711))?;
         let _ = fs::remove_file(appliance_sdk::control::SOCKET);
         let listener = std::os::unix::net::UnixListener::bind(appliance_sdk::control::SOCKET)?;
         fs::set_permissions(
             appliance_sdk::control::SOCKET,
-            fs::Permissions::from_mode(0o600),
+            fs::Permissions::from_mode(0o666),
         )?;
         listener.set_nonblocking(true)?;
         Ok(listener)
@@ -655,38 +663,101 @@ fn open_service_control() -> Option<std::os::unix::net::UnixListener> {
         }
     }
 }
-fn process_service_control(listener: &std::os::unix::net::UnixListener, services: &mut [Service]) {
+fn process_service_control(
+    listener: &std::os::unix::net::UnixListener,
+    services: &mut [Service],
+    access: &mut Option<access::Access>,
+) {
+    use access::Permission;
     use std::io::{Read, Write};
-    // Bound requests per supervisor iteration, payload size and receive time.
     for _ in 0..8 {
         let Ok((mut stream, _)) = listener.accept() else {
             break;
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
-        let mut bytes = Vec::new();
-        let mut byte = [0u8; 1];
-        while bytes.len() < 256 {
-            match stream.read(&mut byte) {
-                Ok(1) => {
-                    bytes.push(byte[0]);
-                    if byte[0] == b'\n' {
+        if stream
+            .set_write_timeout(Some(Duration::from_millis(100)))
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(uid) = access::peer_uid(&stream) else {
+            continue;
+        };
+        let permission = if uid == 0 {
+            Permission::Root
+        } else {
+            access
+                .as_ref()
+                .map_or(Permission::Denied, |access| access.permission(uid))
+        };
+        if permission == Permission::Denied {
+            let _ = stream.write_all(b"ERR access denied\n");
+            continue;
+        }
+        let administrator = matches!(permission, Permission::Root | Permission::Administrator);
+        let mut bytes = [0u8; 256];
+        let mut length = 0;
+        let deadline = Instant::now() + Duration::from_millis(100);
+        while length < bytes.len() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+                break;
+            }
+            match stream.read(&mut bytes[length..]) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    length += count;
+                    if bytes[..length].contains(&b'\n') {
                         break;
                     }
                 }
-                _ => break,
             }
         }
-        if !bytes.ends_with(b"\n") {
+        let Some(end) = bytes[..length].iter().position(|byte| *byte == b'\n') else {
             let _ = stream.write_all(b"ERR incomplete request\n");
             continue;
-        }
-        let Ok(request) = std::str::from_utf8(&bytes) else {
+        };
+        let Ok(request) = std::str::from_utf8(&bytes[..end]) else {
+            let _ = stream.write_all(b"ERR invalid request\n");
             continue;
         };
         let fields: Vec<_> = request.split_whitespace().collect();
+        if fields.first() == Some(&"v1") {
+            let response = match (access.as_mut(), fields.as_slice()) {
+                (Some(access), ["v1", "whoami"]) => Ok(access.caller(uid)),
+                (_, ["v1", "poweroff"]) if administrator => {
+                    SHUTDOWN.store(1, Ordering::SeqCst);
+                    Ok("OK v1 accepted\n".into())
+                }
+                (Some(access), ["v1", "account", action, name]) if administrator => match *action {
+                    "status" => access.status(name),
+                    "lock" | "unlock" => access
+                        .set_locked(name, *action == "lock")
+                        .and_then(|()| access.status(name)),
+                    _ => Err(std::io::Error::other("unknown account operation")),
+                },
+                _ => Err(std::io::Error::other("access denied or unknown operation")),
+            };
+            match response {
+                Ok(reply) => {
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+                Err(error) => {
+                    let _ = writeln!(stream, "ERR {error}");
+                }
+            }
+            continue;
+        }
         if fields.len() != 2 {
             let _ = stream.write_all(b"ERR expected action and service\n");
+            continue;
+        }
+        if !administrator
+            || (permission != Permission::Root
+                && matches!(fields[1], "console" | "network" | "@guest-exec")
+                && fields[0] != "status")
+        {
+            let _ = stream.write_all(b"ERR access denied\n");
             continue;
         }
         let Some(service) = services.iter_mut().find(|s| s.name == fields[1]) else {
@@ -737,7 +808,7 @@ fn process_service_control(listener: &std::os::unix::net::UnixListener, services
     }
 }
 
-fn supervise(mut services: Vec<Service>) -> ! {
+fn supervise(mut services: Vec<Service>, mut access: Option<access::Access>) -> ! {
     let control = open_service_control();
     let mut power = power::PowerButton::new();
     unsafe {
@@ -755,7 +826,7 @@ fn supervise(mut services: Vec<Service>) -> ! {
             shutdown_services(&mut services, shutdown);
         }
         if let Some(listener) = &control {
-            process_service_control(listener, &mut services);
+            process_service_control(listener, &mut services, &mut access);
         }
         handle_control_requests(&mut services);
         reap_children(&mut services);
@@ -922,7 +993,32 @@ fn supervise(mut services: Vec<Service>) -> ! {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv = std::env::args_os();
+    let invoked = argv.next().unwrap_or_default();
+    let args: Vec<String> = argv.map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let entry = std::path::Path::new(&invoked)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str);
+    let subcommand = match entry {
+        Some("appliance-access") => Some(access::command(&args)),
+        Some("appliance-login") => Some(access::login(&args)),
+        Some("appliance-session" | "-appliance-session") => Some(access::session()),
+        _ => None,
+    };
+    if let Some(result) = subcommand {
+        if let Err(error) = result {
+            eprintln!("{}: {error}", entry.unwrap());
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args == ["--console-login"] {
+        if let Err(error) = access::console() {
+            eprintln!("appliance-init: console login failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if dev_exec::is_broker(&args) {
         if let Err(error) = dev_exec::serve() {
             eprintln!("appliance-init: guest exec: {error}");
@@ -962,8 +1058,24 @@ fn main() {
         "appliance-init: storage setup took {:.2}s",
         storage_started.elapsed().as_secs_f64()
     );
-    if let Err(error) = fs::write("/proc/sys/kernel/hostname", configured_hostname()) {
-        eprintln!("appliance-init: could not set hostname: {error}");
+    let mut access = match access::identity(&configured_hostname()).and_then(|spec| {
+        fs::write("/proc/sys/kernel/hostname", &spec.hostname)?;
+        access::Access::initialize(spec, STORAGE_MOUNTED.load(Ordering::SeqCst))
+    }) {
+        Ok(access) => Some(access),
+        Err(error) => {
+            eprintln!("appliance-init: guest access disabled: {error}");
+            None
+        }
+    };
+    if let Some(access) = &mut access
+        && let Ok(cmdline) = fs::read_to_string("/proc/cmdline")
+        && let Some(name) = cmdline
+            .split_ascii_whitespace()
+            .find_map(|arg| arg.strip_prefix("appliance.enroll="))
+        && let Err(error) = access.enroll(name)
+    {
+        eprintln!("appliance-init: enrollment failed: {error}");
     }
 
     let migrations_ready = if storage_ready {
@@ -989,6 +1101,20 @@ fn main() {
             .filter(|s| s.name == "console")
             .collect()
     };
+    services.retain(|service| service.name != "console" || access.is_some());
+    // Old disks may contain the pre-authentication root console definition.
+    if let Some(console) = services
+        .iter_mut()
+        .find(|service| service.name == "console")
+    {
+        console.program = "/bin/busybox".into();
+        console.args = ["setsid", "/bin/cttyhack", "/init", "--console-login"]
+            .map(String::from)
+            .to_vec();
+        console.options = ServiceOptions::default();
+        console.restart = true;
+        console.configured_restart = true;
+    }
     if services.iter().any(|service| service.name == "network") {
         enable_network_reload_signal();
     }
@@ -1012,5 +1138,5 @@ fn main() {
             started_at: now,
         });
     }
-    supervise(services);
+    supervise(services, access);
 }
