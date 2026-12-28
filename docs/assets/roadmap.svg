@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="1036" viewBox="0 0 800 1036" role="img" aria-labelledby="title description">
 <title id="title">Appliance RS release roadmap</title>
-<desc id="description">0.2.x implementation complete, release pending; 0.3 passed local acceptance and awaits release; 0.4 lifecycle and updates; 0.5+ performance and bindings; 1.0 stable platform; future Studio independent web interface.</desc>
+<desc id="description">0.2.x implementation complete, carried forward into 0.3; 0.3 passed local acceptance and awaits release; 0.4 lifecycle and updates; 0.5+ performance and bindings; 1.0 stable platform; future Studio independent web interface.</desc>
 <rect width="800" height="1036" rx="14" fill="#222120"/>
 <g font-family="Inter,DejaVu Sans,sans-serif">
  <text x="44" y="62" fill="#F5F5F4" font-size="35" font-weight="700" letter-spacing="-0.8">Project roadmap</text>
@@ -13,7 +13,7 @@
   <text x="106" y="151" fill="#F5F5F4" font-size="30" font-weight="700">0.2.x</text>
   <text x="106" y="182" fill="#91CCB3" font-size="20" font-weight="700">IMPLEMENTATION COMPLETE</text>
   <text x="106" y="216" fill="#ECEAE7" font-size="23">Portable Linux CLI, ISO/OVA, BusyBox</text>
-  <text x="106" y="247" fill="#B5B4B2" font-size="20">0.2.2 tests passed; release pending</text>
+  <text x="106" y="247" fill="#B5B4B2" font-size="20">0.2.2 verified; included in 0.3</text>
   <path d="M105 266H744" stroke="#454341" stroke-width="1"/>
  </g>
  <g>

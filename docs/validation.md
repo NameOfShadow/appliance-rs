@@ -1,6 +1,6 @@
 # Appliance RS 0.3 candidate validation
 
-This document records confirmed local evidence and outstanding acceptance.
+This document records confirmed local acceptance and outstanding publication gates.
 It does not claim release publication.
 
 | Area | Confirmed local result |
@@ -18,9 +18,9 @@ It does not claim release publication.
 The earlier QEMU workload used a Debian container and a locally built ISO.
 The VirtualBox candidate workload completed in the local working tree.
 
-## Remaining acceptance
+## Remaining publication
 
-- [ ] Owner review, release and crate publication.
+- [ ] Owner review, successful exact-commit CI, GitHub release and automatic crate publication.
 
 See [release procedure](releasing.md) for reproducible checks and
 [roadmap](roadmap.md) for scope. Historical validation snapshots are retained

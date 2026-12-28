@@ -1,6 +1,6 @@
 # Appliance RS — Product Roadmap
 
-Baseline: 0.2.1 released; 0.2.2 implementation and acceptance passed, CI reported successful. Publication pending.
+Baseline: 0.2.1 released. 0.2.2 passed implementation, acceptance and CI; its verified changes are carried forward into 0.3.0.
 
 ## Product vision
 
@@ -30,9 +30,9 @@ Existing platform foundations:
 
 Gaps at the 0.2.x baseline: restricted manifest parser, root guest console, incomplete user authentication, incomplete runtime SDK, no guest A/B or automatic data rollback, limited QEMU lifecycle controls, and no generic package resolver, advanced network engine or first-class build hooks.
 
-References: [README](https://github.com/NameOfShadow/appliance-rs), [existing roadmap](https://github.com/NameOfShadow/appliance-rs/blob/main/docs/roadmap.md), [CLI guide](https://github.com/NameOfShadow/appliance-rs/blob/main/docs/cli.md), [runtime SDK](https://github.com/NameOfShadow/appliance-rs/blob/main/docs/runtime-sdk.md), [backend cache](https://github.com/NameOfShadow/appliance-rs/blob/main/docs/backend-cache.md), [changelog](https://github.com/NameOfShadow/appliance-rs/blob/main/CHANGELOG.md).
+References: [README](../README.md), [CLI guide](cli.md), [runtime SDK](runtime-sdk.md), [backend cache](backend-cache.md), [changelog](../CHANGELOG.md).
 
-## Milestone 0.2.x — implementation completed; final release gate pending
+## Milestone 0.2.x — completed implementation
 
 - [x] Linux-first host tooling: prefer normal Linux tools on PATH; Nix is optional. No claim of an exhaustive distro matrix.
 - [x] CLI presentation, English help and diagnostics, doctor, terminal-aware progress, backend download/checksum/cache and ISO/OVA format selection.
@@ -42,7 +42,6 @@ References: [README](https://github.com/NameOfShadow/appliance-rs), [existing ro
 - [x] 0.2.1 released on GitHub; 0.2.2 code pushed to main at [d7e0c1b](https://github.com/NameOfShadow/appliance-rs/commit/d7e0c1bdbefac203a171d3f3d7da851a9dfe13f3).
 - [x] 0.2.2 CI passed.
 - [x] crates.io Trusted Publishing configured for the GitHub release workflow.
-- [ ] Complete the 0.2.2 release/tag and crate publication. Automatic publication has not yet been verified by a release.
 
 **Moved to ongoing hardening, not claimed complete:** advanced dynamic-loader search semantics, GRUB module cache invalidation, broader VM lifecycle/boot matrix, complete machine-readable diagnostics and performance baselines. Do not equate local acceptance with an exhaustive portability or compatibility guarantee.
 
@@ -73,7 +72,8 @@ References: [README](https://github.com/NameOfShadow/appliance-rs), [existing ro
 
 ### Remaining release gates
 
-- [ ] Owner review, release and crate publication.
+- [ ] Owner review and successful CI for the exact 0.3.0 release commit.
+- [ ] Publish the GitHub release v0.3.0 and verify automatic crates.io publication.
 
 SSH public-key provisioning is optional future work unless a supported guest login mechanism is available. Additional monitoring exports and language bindings remain optional; the local typed metrics and journal interface does not require external collectors.
 
