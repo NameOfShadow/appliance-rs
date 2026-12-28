@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="340" viewBox="0 0 460 340" role="img" aria-labelledby="title description">
+  <title id="title">Appliance RS architecture</title>
+  <desc id="description">An application project containing a Rust specification, binaries and assets is built by the appliance CLI and verified backend into a bootable ISO or OVA, running Linux, Rust init and application services.</desc>
+  <style>
+    .box{fill:#f6f7f9;stroke:#8c959f;stroke-width:1.2}
+    .label{fill:#24292f;font:600 16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-anchor:middle}
+    .secondary{fill:#57606a;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-anchor:middle}
+    .connector{fill:none;stroke:#8c959f;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+    @media(prefers-color-scheme:dark){.box{fill:#21262d;stroke:#8b949e}.label{fill:#f0f3f6}.secondary{fill:#c9d1d9}.connector{stroke:#8b949e}}
+  </style>
+  <rect class="box" x="21" y="12" width="418" height="66" rx="6"/>
+  <text class="label" x="230" y="38">Application project</text>
+  <text class="secondary" x="230" y="59">Rust specification, binaries and assets</text>
+  <path class="connector" d="M230 78 V101 M224 95 L230 101 L236 95"/>
+  <rect class="box" x="21" y="106" width="418" height="52" rx="6"/>
+  <text class="label" x="230" y="138">appliance CLI + verified backend</text>
+  <path class="connector" d="M230 158 V181 M224 175 L230 181 L236 175"/>
+  <rect class="box" x="21" y="186" width="418" height="52" rx="6"/>
+  <text class="label" x="230" y="218">Bootable ISO or OVA</text>
+  <path class="connector" d="M230 238 V261 M224 255 L230 261 L236 255"/>
+  <rect class="box" x="21" y="266" width="418" height="62" rx="6"/>
+  <text class="label" x="230" y="291">Linux appliance</text>
+  <text class="secondary" x="230" y="313">Rust init + application services</text>
+</svg>
