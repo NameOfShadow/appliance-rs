@@ -43,3 +43,28 @@ cargo install appliance-cli --version 0.2.2 --locked --root "$root"
 ```
 
 See the [CLI guide](cli.md) for build dependencies and project examples.
+
+## Automatic release publishing
+
+The release workflow publishes only appliance-cli after a version-tag push.
+It waits for successful GitHub release publication, which already requires
+validated CI artifacts or a successful release build. Before requesting a
+credential it checks tag/version agreement, anonymously downloads the backend,
+verifies its release commit and checksum, and runs Cargo's publish dry run.
+Branch pushes and manual workflow dispatch do not publish crates.
+
+Configure Trusted Publishing once in the appliance-cli crate settings on
+crates.io. Add a GitHub publisher with owner NameOfShadow, repository
+appliance-rs and workflow filename release.yml. Leave the environment field
+empty because the job does not select a GitHub environment. The crate must
+already exist and the configuring account must own it. No repository token
+secret or cargo login is needed for this job.
+
+The official crates.io authentication action exchanges the job's OIDC identity
+for a temporary credential and revokes it when the job ends. Only the crate
+job receives id-token write permission. Published crate versions are immutable.
+After a publish error, check the registry version before rerunning a job.
+
+See the [official Trusted Publishing guide](https://crates.io/docs/trusted-publishing).
+Existing tags do not acquire this job retroactively. Commit the workflow
+before creating a future release tag.
