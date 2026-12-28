@@ -13,6 +13,7 @@ use std::{
 
 use appliance_sdk::{ServiceConfig, ServiceOptions, ServicePolicy, StorageConfig, StoragePolicy};
 
+mod dev_exec;
 mod network;
 mod power;
 
@@ -922,6 +923,13 @@ fn supervise(mut services: Vec<Service>) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if dev_exec::is_broker(&args) {
+        if let Err(error) = dev_exec::serve() {
+            eprintln!("appliance-init: guest exec: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if !args.is_empty() {
         if let Err(error) = network::command(&args) {
             eprintln!("appliance-net: {error}");
@@ -973,7 +981,7 @@ fn main() {
         "appliance-init: service manager starts {:.2}s after init",
         init_started.elapsed().as_secs_f64()
     );
-    let services = if storage_ready && migrations_ready {
+    let mut services = if storage_ready && migrations_ready {
         load_services()
     } else {
         load_services()
@@ -983,6 +991,26 @@ fn main() {
     };
     if services.iter().any(|service| service.name == "network") {
         enable_network_reload_signal();
+    }
+    if STORAGE_MOUNTED.load(Ordering::SeqCst) && migrations_ready && dev_exec::enabled() {
+        let now = Instant::now();
+        services.push(Service {
+            name: "@guest-exec".into(),
+            program: "/init".into(),
+            args: vec![dev_exec::BROKER.into()],
+            restart: false,
+            cleanup_network: false,
+            finished: false,
+            child_pid: None,
+            retry_at: now,
+            options: ServiceOptions::default(),
+            succeeded: false,
+            configured_restart: false,
+            stop_deadline: None,
+            requested_restart: false,
+            stopping_group: None,
+            started_at: now,
+        });
     }
     supervise(services);
 }

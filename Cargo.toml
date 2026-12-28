@@ -13,6 +13,7 @@ resolver = "3"
 
 [dependencies]
 appliance-sdk = { path = "crates/appliance-sdk" }
+libc = "0.2.178"
 
 [[bin]]
 name = "appliance-init"

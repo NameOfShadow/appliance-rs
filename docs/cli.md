@@ -209,6 +209,10 @@ for up to ten seconds. `appliance stop --force` powers off immediately.
 `.appliance/qemu-data.raw`. Set `QEMU` to select its executable. The CLI's
 stop and remove commands manage VirtualBox only.
 
+Start QEMU with `appliance run --provider qemu --dev-exec` to opt in to
+`appliance exec -- COMMAND [ARG ...]` from the same project. See the
+[development exec guide](development-exec.md) for access and process limits.
+
 ## Local releases and signatures
 
 ```sh

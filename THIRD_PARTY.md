@@ -10,6 +10,7 @@ third-party components distributed alongside it.
 | BusyBox | 1.37.0 | GPL-2.0-only | https://busybox.net/downloads/busybox-1.37.0.tar.bz2 |
 | Rust standard library | Toolchain in rust-toolchain.toml | MIT OR Apache-2.0 (with third-party notices) | https://github.com/rust-lang/rust |
 | musl libc | Provided by the musl toolchain | MIT, with upstream file notices | https://musl.libc.org/ |
+| Rust libc crate | 0.2.178 | MIT OR Apache-2.0 | https://crates.io/crates/libc |
 
 Linux and BusyBox license texts are in `licenses/`. Release builds collect
 Rust and musl notices in `licenses/generated/` and include them in the binary,

@@ -1,4 +1,6 @@
 mod commands;
+mod dev_exec;
+mod dev_protocol;
 mod guest;
 mod host;
 mod image;
@@ -683,7 +685,7 @@ fn vm(p: &Project, action: &str, recreate: bool) -> Result<()> {
     }
     run(&mut c)
 }
-fn qemu(p: &Project) -> Result<()> {
+fn qemu(p: &Project, development: bool) -> Result<()> {
     let out = p.output();
     let image = out.join("image.iso");
     if !image.is_file() {
@@ -734,8 +736,15 @@ fn qemu(p: &Project) -> Result<()> {
         fs::rename(pending, &disk)?;
     }
     ui::line("Boot", image.display());
-    let mut command =
-        Command::new(env::var_os("QEMU").unwrap_or_else(|| "qemu-system-x86_64".into()));
+    let executable =
+        PathBuf::from(env::var_os("QEMU").unwrap_or_else(|| "qemu-system-x86_64".into()));
+    let executable =
+        if development && executable.is_relative() && executable.components().count() > 1 {
+            env::current_dir()?.join(executable)
+        } else {
+            executable
+        };
+    let mut command = Command::new(executable);
     let acceleration = if fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -745,6 +754,25 @@ fn qemu(p: &Project) -> Result<()> {
         "kvm"
     } else {
         "tcg"
+    };
+    let _endpoint = if development {
+        let endpoint = dev_exec::Endpoint::create(p)?;
+        command.current_dir(&out).args([
+            "-serial",
+            "stdio",
+            "-chardev",
+            "socket,id=appliance-exec,path=dev-exec/serial.sock,server=on,wait=off",
+            "-serial",
+            "chardev:appliance-exec",
+        ]);
+        Some(endpoint)
+    } else {
+        None
+    };
+    let boot_args = if development {
+        "console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=5 appliance.dev_exec=1"
+    } else {
+        "console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=5"
     };
     command
         .args([
@@ -761,7 +789,7 @@ fn qemu(p: &Project) -> Result<()> {
         .arg(boot.join("initramfs.cpio.gz"))
         .args([
             "-append",
-            "console=ttyS0,115200 tsc=nowatchdog rdinit=/init loglevel=5",
+            boot_args,
             "-drive",
             &format!("file={},format=raw,if=virtio", disk.display()),
             "-netdev",
@@ -1137,6 +1165,19 @@ fn main() {
     }
 }
 fn dispatch() -> Result<()> {
+    let mut raw = env::args_os().skip(1);
+    if raw.next().is_some_and(|command| command == "exec") {
+        let args: Vec<_> = raw.collect();
+        if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+            ui::help(Some("exec"));
+            return Ok(());
+        }
+        let status = dev_exec::exec(&Project::load()?, &args)?;
+        if status != 0 {
+            std::process::exit(status);
+        }
+        return Ok(());
+    }
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() == 2
         && matches!(
@@ -1173,9 +1214,14 @@ fn dispatch() -> Result<()> {
         "run" => {
             let mut provider = "virtualbox";
             let mut recreate = false;
+            let mut development = false;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
+                    "--dev-exec" => {
+                        development = true;
+                        i += 1;
+                    }
                     "--recreate" => {
                         recreate = true;
                         i += 1;
@@ -1194,10 +1240,13 @@ fn dispatch() -> Result<()> {
                 }
             }
             let p = Project::load()?;
+            if development && provider != "qemu" {
+                return Err("--dev-exec requires --provider qemu".into());
+            }
             ui::line("Start",format!("{} via {provider}",p.get("name")?));
             match provider {
                 "virtualbox" => { vm(&p,"create",recreate)?;ui::line("OK","VirtualBox started");ui::line("Next","appliance stop --timeout 20");Ok(()) },
-                "qemu" => { qemu(&p)?; ui::line("OK","QEMU exited");Ok(()) },
+                "qemu" => { qemu(&p, development)?; ui::line("OK","QEMU exited");Ok(()) },
                 _=>Err("unknown VM provider".into()),
             }
         }
