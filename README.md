@@ -112,18 +112,26 @@ The SDK provides typed system and service snapshots and a bounded journal with s
 ## Architecture
 
 ~~~text
-Application project
-  Rust system specification
-  Application binaries and assets
-             |
-             v
-  appliance CLI + verified backend
-             |
-             v
-        ISO or OVA
-             |
-             v
-  Linux + Rust init + application services
++--------------------------------------+
+|         Application project          |
+| Rust specification, binaries, assets |
++--------------------------------------+
+                   |
+                   v
++--------------------------------------+
+|   appliance CLI + verified backend   |
++--------------------------------------+
+                   |
+                   v
++--------------------------------------+
+|         Bootable ISO or OVA          |
++--------------------------------------+
+                   |
+                   v
++--------------------------------------+
+|           Linux appliance            |
+|   Rust init + application services   |
++--------------------------------------+
 ~~~
 
 The CLI and build tools run on the host. The generated system runs independently in the guest; the host SDK and build dependencies are not required there.
