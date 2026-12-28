@@ -72,6 +72,28 @@ impl Selection {
             required,
         })
     }
+    pub fn validate_manifest(p: &Project) -> Result<()> {
+        let option = |key: &str, default| p.values.get(key).map(String::as_str).unwrap_or(default);
+        let extra = option("busybox-applets", "");
+        match option("command-set", "standard") {
+            "custom" => {
+                names(extra)?;
+            }
+            "minimal" | "standard" if extra.is_empty() => (),
+            "minimal" | "standard" => {
+                return Err("busybox-applets requires command-set = \"custom\"".into());
+            }
+            _ => return Err("command-set must be minimal, standard or custom".into()),
+        }
+        names(option("required-commands", ""))?;
+        for name in names(option("busybox-exclude", ""))? {
+            if CORE.contains(&name.as_str()) || name == "login" {
+                return Err(format!("cannot exclude essential guest applet {name}").into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn load(p: &Project, backend: &Path) -> Result<Self> {
         let path = env::var_os("BUSYBOX")
             .map(PathBuf::from)
@@ -95,9 +117,6 @@ impl Selection {
         let option = |key: &str, default| p.values.get(key).map(String::as_str).unwrap_or(default);
         let excluded = names(option("busybox-exclude", ""))?;
         for name in &excluded {
-            if CORE.contains(&name.as_str()) || name == "login" {
-                return Err(format!("cannot exclude essential guest applet {name}").into());
-            }
             if available.contains(name) {
                 return Err(format!("BusyBox still compiles excluded applet {name}. Supply a rebuilt binary through BUSYBOX. Removing its link is insufficient.").into());
             }

@@ -14,6 +14,9 @@ include = ["src/*.rs", "src/backend_archive.py", "src/default-registry.txt", "Ca
 
 [dependencies]
 libc = "0.2.178"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.9"
 
 [[bin]]
 name = "appliance"

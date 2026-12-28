@@ -37,24 +37,28 @@ fn inputs(tree: &Path, grub: &str) -> Result<String> {
     Ok(key)
 }
 
-pub fn assemble(out: &Path, tree: &Path, force: bool) -> Result<String> {
+pub fn assemble(out: &Path, previous: &Path, tree: &Path, force: bool) -> Result<String> {
     let grub = host::grub().ok_or("GRUB rescue tool missing")?;
     let marker = out.join("iso-inputs");
     let image = out.join("image.iso");
     let key = inputs(tree, grub)?;
+    let previous_image = previous.join("image.iso");
     if !force
-        && image.symlink_metadata().is_ok_and(|m| m.is_file())
-        && let Ok(previous) = fs::read_to_string(&marker)
-        && let Some(expected) = previous.strip_prefix(&key)
+        && previous_image.symlink_metadata().is_ok_and(|m| m.is_file())
+        && let Ok(previous_key) = fs::read_to_string(previous.join("iso-inputs"))
+        && let Some(expected) = previous_key.strip_prefix(&key)
         && super::cache::valid_hash(expected)
-        && digest(&image)? == expected
-        && host::verify_iso(&image).is_ok()
     {
-        ui::line(
-            "Cache",
-            "Reused verified ISO (unchanged boot files and tools)",
-        );
-        return Ok(expected.to_owned());
+        fs::copy(previous_image, &image)?;
+        if digest(&image)? == expected && host::verify_iso(&image).is_ok() {
+            fs::write(&marker, previous_key.as_bytes())?;
+            ui::line(
+                "Cache",
+                "Reused verified ISO (unchanged boot files and tools)",
+            );
+            return Ok(expected.to_owned());
+        }
+        fs::remove_file(&image)?;
     }
     let pending = out.join("image.pending.iso");
     if pending.symlink_metadata().is_ok() {

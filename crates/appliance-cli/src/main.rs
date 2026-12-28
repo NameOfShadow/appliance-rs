@@ -5,7 +5,10 @@ mod dev_protocol;
 mod guest;
 mod host;
 mod image;
+mod lifecycle;
+mod manifest;
 mod scaffold;
+mod spec;
 mod ui;
 mod virtualbox;
 use host::{Format, Options};
@@ -123,13 +126,12 @@ fn valid_name(s: &str) -> bool {
 fn quote(s: &str) -> String {
     format!("{:?}", s)
 }
-// The v1 manifest deliberately supports a flat TOML subset: integer format and
-// one basic quoted string per setting. Reject unsupported syntax rather than
-// silently interpreting a different value. Guest settings live in the SDK.
 #[derive(Debug)]
 struct Project {
     root: PathBuf,
     values: BTreeMap<String, String>,
+    manifest: manifest::Manifest,
+    manifest_text: String,
 }
 impl Project {
     fn load() -> Result<Self> {
@@ -139,63 +141,21 @@ impl Project {
                 return Err("no appliance.toml found in this directory or its parents".into());
             }
         }
-        let text = fs::read_to_string(root.join("appliance.toml"))?;
-        let mut values = BTreeMap::new();
-        for (i, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (key, value) = line
-                .split_once('=')
-                .ok_or_else(|| format!("manifest line {}: expected key = value", i + 1))?;
-            let key = key.trim();
-            let value = value.trim();
-            if ![
-                "format",
-                "name",
-                "backend",
-                "backend-sha256",
-                "platform",
-                "builder",
-                "sdk",
-                "binaries",
-                "command-set",
-                "busybox-applets",
-                "busybox-exclude",
-                "required-commands",
-                "target",
-                "kernel",
-                "fragment",
-                "profile",
-                "memory",
-                "cpus",
-                "adapters",
-            ]
-            .contains(&key)
-            {
-                return Err(format!("unknown manifest key: {key}").into());
-            }
-            let value = if key == "format" {
-                value.to_owned()
-            } else {
-                if value.len() < 2
-                    || !value.starts_with('"')
-                    || !value.ends_with('"')
-                    || value[1..value.len() - 1].contains(['"', '\\'])
-                {
-                    return Err(
-                        format!("{key}: expected a plain quoted string without escapes").into(),
-                    );
-                }
-                value[1..value.len() - 1].to_owned()
-            };
-            if values.insert(key.to_owned(), value).is_some() {
-                return Err(format!("duplicate manifest key: {key}").into());
-            }
-        }
-        let p = Self { root, values };
-        if p.get("format")? != "1" || p.get("platform")? != VERSION {
+        let manifest_text = fs::read_to_string(root.join("appliance.toml"))?;
+        let (manifest, values) = manifest::Manifest::parse(&manifest_text)?;
+        let p = Self {
+            root,
+            values,
+            manifest,
+            manifest_text,
+        };
+        p.validate()?;
+        Ok(p)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let p = self;
+        if p.get("platform")? != VERSION {
             return Err("unsupported manifest format or platform version".into());
         }
         match p.values.get("sdk").map(String::as_str) {
@@ -207,12 +167,38 @@ impl Project {
             Some("rust") | None => {}
             Some(_) => return Err("only sdk = \"rust\" is supported".into()),
         }
-        for (key, value) in [("name", p.get("name")?), ("builder", p.builder()?)] {
+        let declarative = p.manifest.declarative();
+        if declarative
+            && ["sdk", "builder", "binaries"]
+                .iter()
+                .any(|key| p.values.contains_key(*key))
+        {
+            return Err("system spec provider collision: remove sdk, builder and binaries when using spec or python".into());
+        }
+        if p.get("backend")?.is_empty() || p.get("kernel")?.is_empty() {
+            return Err("backend and kernel must be nonempty".into());
+        }
+        if let Some(version) = p.get("backend")?.strip_prefix("cache:")
+            && (version != VERSION || !cache::valid_hash(p.get("backend-sha256")?))
+        {
+            return Err(
+                "cache backend requires a compatible version and valid backend-sha256 pin".into(),
+            );
+        }
+        let builder = if declarative {
+            "build-spec"
+        } else {
+            p.builder()?
+        };
+        for (key, value) in [("name", p.get("name")?), ("builder", builder)] {
             if !valid_name(value) {
                 return Err(format!("invalid {key}").into());
             }
         }
-        if !p.typed_spec() && p.guest_binaries()?.into_iter().any(|bin| !valid_name(bin)) {
+        if !declarative
+            && !p.typed_spec()
+            && p.guest_binaries()?.into_iter().any(|bin| !valid_name(bin))
+        {
             return Err("invalid binaries list".into());
         }
         if p.get("target")? != "x86_64-unknown-linux-musl" {
@@ -228,7 +214,8 @@ impl Project {
             }
         }
         p.adapters()?;
-        Ok(p)
+        commands::Selection::validate_manifest(p)?;
+        Ok(())
     }
     fn get(&self, k: &str) -> Result<&str> {
         self.values
@@ -374,8 +361,8 @@ fn verify_kernel_cache(p: &Project, os: &Path, kernel: &Path) -> Result<()> {
 }
 
 fn build(p: &Project, o: Options) -> Result<()> {
-    let out = p.output();
-    let ova = out.join("image.ova");
+    let output = p.output();
+    let ova = output.join("image.ova");
     if o.format != Format::Iso && ova.symlink_metadata().is_ok() {
         return Err(format!(
             "move {} before rebuilding OVA or use appliance export with a new path",
@@ -388,13 +375,26 @@ fn build(p: &Project, o: Options) -> Result<()> {
     }
     let rebuild_kernel = o.rebuild;
     ui::section(&format!("Build / {} / {}", p.get("name")?, o.format.name()));
+    if output
+        .symlink_metadata()
+        .is_ok_and(|metadata| !metadata.is_dir())
+    {
+        return Err("project .appliance must be a real directory".into());
+    }
+    fs::create_dir_all(&output)?;
+    let _guard = Lock::acquire(&output.join("build.lock"))?;
+    let stage = lifecycle::Stage::new(&output)?;
+    let out = stage.path();
+    ui::line("Phase", "pre_build");
+    stage.hooks(p, false)?;
     let os = prepare(p)?;
     ui::line("Backend", format!("{VERSION} at {}", os.display()));
-    fs::create_dir_all(&out)?;
-    let _guard = Lock::acquire(&out.join("build.lock"))?;
     let commands = commands::Selection::load(p, &os)?;
     ui::line("Commands", commands.summary());
-    project_target::prepare(&p.root)?;
+    let declarative = p.manifest.declarative();
+    if !declarative {
+        project_target::prepare(&p.root)?;
+    }
     let target = p.get("target")?;
     if !host::target_ready(target) {
         run(Command::new("rustup").args(["target", "add", target]))?;
@@ -404,25 +404,32 @@ fn build(p: &Project, o: Options) -> Result<()> {
             );
         }
     }
-    if p.typed_spec() && !scaffold::supports_typed_spec(&os) {
+    if (declarative || p.typed_spec()) && !scaffold::supports_typed_spec(&os) {
         return Err(
             "this backend lacks Rust system spec support; use a backend with the typed SDK".into(),
         );
     }
     ui::line("Compile", "Host system spec");
-    let builder = p.builder()?;
-    cargo(p, &[builder], false)?;
-    let hook = p.root.join("target/release").join(builder);
-    let plan = p
-        .typed_spec()
+    let hook = if declarative {
+        spec::compile(p, out)?
+    } else {
+        let builder = p.builder()?;
+        cargo(p, &[builder], false)?;
+        p.root.join("target/release").join(builder)
+    };
+    let plan = (declarative || p.typed_spec())
         .then(|| build_plan::BuildPlan::discover(&hook, &p.root))
         .transpose()?;
+    ui::line("Phase", "build");
     let binaries: Vec<_> = if let Some(plan) = &plan {
         plan.targets().collect()
     } else {
         p.guest_binaries()?
     };
     if !binaries.is_empty() {
+        if declarative {
+            project_target::prepare(&p.root)?;
+        }
         ui::line(
             "Compile",
             format!("Guest binaries for {target}: {}", binaries.join(", ")),
@@ -476,7 +483,7 @@ fn build(p: &Project, o: Options) -> Result<()> {
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("APPLIANCE_TYPED_BUILD_PLAN")
         .env_remove("APPLIANCE_SYSTEM_SPEC_DIR")
-        .env("APPLIANCE_OUTPUT_DIR", &out)
+        .env("APPLIANCE_OUTPUT_DIR", out)
         .env("APPLIANCE_APPLETS", commands.list())
         .env("APPLIANCE_ROOTFS_HOOK", hook);
     if let Some(plan) = &plan {
@@ -501,20 +508,26 @@ fn build(p: &Project, o: Options) -> Result<()> {
         iso.join("boot/grub/grub.cfg"),
         "set timeout=0\nmenuentry 'ApplianceOS' {\n linux /boot/vmlinuz console=ttyS0,115200 console=tty0 tsc=nowatchdog rdinit=/init loglevel=5 panic=10\n initrd /boot/initramfs.cpio.gz\n}\n",
     )?;
-    let image = out.join("image.iso");
-    let image_hash = image::assemble(&out, &iso, rebuild_kernel)?;
+    let image = output.join("image.iso");
+    let image_hash = image::assemble(out, &output, &iso, rebuild_kernel)?;
+    let initramfs_hash = digest(&out.join("initramfs.cpio.gz"))?;
+    ui::line("Phase", "post_build");
+    stage.hooks(p, true)?;
+    stage.verify("image.iso", &image_hash)?;
+    stage.verify("initramfs.cpio.gz", &initramfs_hash)?;
+    if fs::read(p.root.join("appliance.toml"))? != p.manifest_text.as_bytes() {
+        return Err("appliance.toml changed during the build; retry with a stable manifest".into());
+    }
+    fs::write(out.join("build-manifest.toml"), &p.manifest_text)?;
     fs::write(
         out.join("image.sha256"),
         format!("{image_hash}  {}\n", image.display()),
     )?;
-    fs::copy(
-        p.root.join("appliance.toml"),
-        out.join("build-manifest.toml"),
-    )?;
+    let has_guest_lifecycle = p.manifest.guest.write(out)?;
     let mut provenance = format!(
         "platform={VERSION}\nkernel_sha256={}\ninitramfs_sha256={}\nimage_sha256={}\n",
         digest(&kernel)?,
-        digest(&out.join("initramfs.cpio.gz"))?,
+        initramfs_hash,
         image_hash
     );
     for tool in ["cargo", "rustc"] {
@@ -548,6 +561,11 @@ fn build(p: &Project, o: Options) -> Result<()> {
         }
     }
     fs::write(out.join("build-info.txt"), provenance)?;
+    if o.format != Format::Iso {
+        ui::line("Package", "Create a clean VirtualBox appliance");
+        export::write_from(p, out, &out.join("image.ova"), true)?;
+    }
+    stage.publish(&output, o.format != Format::Iso, has_guest_lifecycle)?;
     ui::line(
         if o.format == Format::Ova {
             "Boot ISO"
@@ -561,8 +579,6 @@ fn build(p: &Project, o: Options) -> Result<()> {
         ),
     );
     if o.format != Format::Iso {
-        ui::line("Package", "Create a clean VirtualBox appliance");
-        export::write(p, &ova, true)?;
         ui::line("OVA", ova.display());
     }
     ui::line("OK", "Build complete");

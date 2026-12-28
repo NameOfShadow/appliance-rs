@@ -38,7 +38,11 @@ pub(super) fn export(args: &[String]) -> Result<()> {
 }
 // Both callers hold the project build lock for the complete snapshot.
 pub fn write(p: &Project, dest: &Path, ova: bool) -> Result<()> {
-    let image = p.output().join("image.iso");
+    write_from(p, &p.output(), dest, ova)
+}
+
+pub fn write_from(p: &Project, source: &Path, dest: &Path, ova: bool) -> Result<()> {
+    let image = source.join("image.iso");
     let id = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
     let name = format!("export-{}", id.trim());
     let dir = dest.parent().unwrap().join(format!(".{name}"));
@@ -47,7 +51,7 @@ pub fn write(p: &Project, dest: &Path, ova: bool) -> Result<()> {
         let work = dir.canonicalize()?;
         let iso = work.join("image.iso");
         fs::copy(image, &iso)?;
-        let expected = fs::read_to_string(p.output().join("image.sha256"))
+        let expected = fs::read_to_string(source.join("image.sha256"))
             .map_err(|_| "missing ISO checksum. Run appliance build first.")?;
         let hash = super::digest(&iso)?;
         if expected.split_whitespace().next() != Some(hash.as_str()) {

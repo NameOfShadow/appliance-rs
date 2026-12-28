@@ -1005,8 +1005,19 @@ impl CommandSpec {
 
     /// Declares a Cargo binary for the CLI to cross-compile and install.
     pub fn rust_binary(name: impl Into<String>, target: impl Into<String>) -> Self {
+        let target_directory =
+            host_cargo_target_directory().unwrap_or_else(|| PathBuf::from("target"));
+        Self::rust_binary_in(name, target, target_directory)
+    }
+
+    /// Declares a Cargo binary using an explicit project target directory.
+    pub fn rust_binary_in(
+        name: impl Into<String>,
+        target: impl Into<String>,
+        target_directory: impl AsRef<Path>,
+    ) -> Self {
         let target = target.into();
-        let mut command = Self::cargo_release(name, &target);
+        let mut command = Self::cargo_release_in(name, &target, target_directory);
         command.rust_target = Some(target);
         command
     }
@@ -1352,6 +1363,7 @@ impl ApplianceSpec {
             .render_configs()
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         let rootfs = rootfs.as_ref();
+        fs::create_dir_all(rootfs)?;
         for command in &self.commands {
             let existing = rootfs.join("bin").join(command.name());
             if fs::symlink_metadata(&existing).is_ok() {
@@ -1364,7 +1376,7 @@ impl ApplianceSpec {
                 ));
             }
         }
-        fs::create_dir_all(rootfs.join("etc"))?;
+        rootfs_directory(rootfs, Path::new("etc/appliance"))?;
         let identity = self.identity.clone().unwrap_or_else(|| {
             IdentitySpec::new("Appliance OS", env!("CARGO_PKG_VERSION"), &self.name)
         });
@@ -1394,13 +1406,13 @@ impl ApplianceSpec {
                 .expect("rootfs destinations were validated as absolute");
             let destination = rootfs.join(relative);
             let source = resolve_source(file.source(), self.source_root.as_deref());
-            install_file(&source, &destination, file.mode())?;
+            install_file(rootfs, &source, &destination, file.mode())?;
         }
         for command in &self.commands {
             let destination = rootfs.join("usr/bin").join(command.name());
             let source = resolve_source(command.source(), self.source_root.as_deref());
             executable::validate_guest_executable(&source, rootfs)?;
-            install_file(&source, &destination, 0o755)?;
+            install_file(rootfs, &source, &destination, 0o755)?;
         }
         Ok(())
     }
@@ -1430,14 +1442,43 @@ fn write_config_bundle(directory: &Path, bundle: ConfigBundle) -> std::io::Resul
     Ok(())
 }
 
-fn install_file(source: &Path, destination: &Path, mode: u32) -> std::io::Result<()> {
+fn rootfs_directory(rootfs: &Path, relative: &Path) -> std::io::Result<()> {
+    let mut directory = rootfs.to_path_buf();
+    for component in relative.iter() {
+        directory.push(component);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(std::io::Error::other(format!(
+                    "guest destination parent is not a real directory: {}",
+                    directory.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&directory)?
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn install_file(
+    rootfs: &Path,
+    source: &Path,
+    destination: &Path,
+    mode: u32,
+) -> std::io::Result<()> {
     let parent = destination.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "destination has no parent",
         )
     })?;
-    fs::create_dir_all(parent)?;
+    rootfs_directory(
+        rootfs,
+        parent.strip_prefix(rootfs).map_err(std::io::Error::other)?,
+    )?;
     let file_name = destination.file_name().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
