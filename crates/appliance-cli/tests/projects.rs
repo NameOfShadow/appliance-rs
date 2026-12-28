@@ -320,7 +320,7 @@ fn signed_releases_require_a_valid_signature() {
     assert_eq!(fs::read(out.join("image.iso")).unwrap(), b"keep current");
 }
 #[test]
-fn doctor_accepts_nix_provided_image_tools() {
+fn doctor_scopes_dependencies_and_prefers_native_tools() {
     use std::os::unix::fs::PermissionsExt;
     let root = Folder::new();
     assert!(cli(&root, &["new", "doctor-test"]).status.success());
@@ -334,6 +334,9 @@ fn doctor_accepts_nix_provided_image_tools() {
     std::os::unix::fs::symlink(shell.trim(), bin.join("sh")).unwrap();
     for tool in [
         "cargo",
+        "bash",
+        "cc",
+        "rustc",
         "python3",
         "sha256sum",
         "VBoxManage",
@@ -345,14 +348,22 @@ fn doctor_accepts_nix_provided_image_tools() {
         fs::write(&path, "#!/bin/sh\nprintf 'x86_64-unknown-linux-musl\\n'\n").unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let call = |args: &[&str]| {
+    for tool in ["rustc", "cargo"] {
+        fs::write(bin.join(tool), format!("#!/bin/sh\necho {tool} 1.88.0\n")).unwrap();
+    }
+    let probe = |args: &[&str], nix: &str| {
         Command::new(env!("CARGO_BIN_EXE_appliance"))
             .current_dir(root.0.join("doctor-test"))
+            .env("APPLIANCE_USE_NIX", nix)
+            .env_remove("APPLIANCE_IMAGE_SHELL")
+            .env_remove("QEMU")
+            .env("CI", "true")
             .env("PATH", &bin)
             .args(args)
             .output()
             .unwrap()
     };
+    let call = |a: &[&str]| probe(a, "1");
     let output = call(&["doctor"]);
     assert!(
         output.status.success(),
@@ -360,8 +371,32 @@ fn doctor_accepts_nix_provided_image_tools() {
         String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("NIX grub-mkrescue"));
-    assert!(text.contains("NIX xorriso"));
+    assert!(text.contains("grub-mkrescue (Nix fallback)"));
+    assert!(text.contains("xorriso (Nix fallback)"));
+    for group in ["Host", "Toolchain", "Image tools", "Backend", "VM provider"] {
+        assert!(text.contains(group));
+    }
+    assert!(!text.contains('\x1b'));
+    let missing = probe(&["doctor", "--build"], "0");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("MISSING"));
+    assert!(!String::from_utf8_lossy(&missing.stdout).contains("Nix fallback"));
+    assert!(!call(&["doctor", "--provider", "qemu"]).status.success());
+    for name in ["grub2-mkrescue", "mcopy", "mformat", "xorriso"] {
+        fs::copy(bin.join("cargo"), bin.join(name)).unwrap();
+    }
+    let native = call(&["doctor", "--format", "both"]);
+    let report = String::from_utf8_lossy(&native.stdout);
+    assert!(
+        native.status.success()
+            && report.contains("grub2-mkrescue")
+            && !report.contains("fallback")
+    );
+    fs::remove_file(bin.join("nix-shell")).unwrap();
+    fs::remove_file(bin.join("VBoxManage")).unwrap();
+    assert!(call(&["doctor", "--format", "iso"]).status.success());
+    assert!(!call(&["doctor", "--format", "ova"]).status.success());
+    fs::copy(bin.join("cargo"), bin.join("VBoxManage")).unwrap();
     let output = call(&["doctor", "--run"]);
     assert!(output.status.success());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("grub-mkrescue"));
@@ -463,4 +498,17 @@ fn export_preserves_existing_files_and_requires_current_build() {
     assert_eq!(fs::read(project.join("old.ova")).unwrap(), b"keep");
     fs::write(out.join("build-manifest.toml"), b"stale").unwrap();
     assert!(!call("stale.iso"));
+}
+
+#[test]
+fn help_is_plain_and_build_rejects_unsupported_formats_before_lookup() {
+    let root = Folder::new();
+    let help = cli(&root, &["--help"]);
+    let text = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help.status.success() && text.contains("--format iso|ova|both") && !text.contains('\x1b')
+    );
+    let bad = cli(&root, &["build", "--format", "vmdk"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("--format requires"));
 }

@@ -1,3 +1,6 @@
+mod host;
+mod ui;
+use host::{Format, Options};
 mod cache;
 mod export;
 mod project_target;
@@ -13,9 +16,18 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn run(cmd: &mut Command) -> Result<()> {
-    let status = cmd.status()?;
+    if !ui::interactive() || env::var_os("NO_COLOR").is_some() {
+        cmd.env("CARGO_TERM_COLOR", "never");
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("cannot start {}: {e}", cmd.get_program().to_string_lossy()))?;
     if !status.success() {
-        return Err(format!("command {cmd:?} failed: {status}").into());
+        return Err(format!(
+            "{} failed ({status}). Check the tool output above.",
+            cmd.get_program().to_string_lossy()
+        )
+        .into());
     }
     Ok(())
 }
@@ -284,6 +296,7 @@ fn create(args: &[String]) -> Result<()> {
     if destination.exists() || destination.symlink_metadata().is_ok() {
         return Err("destination already exists".into());
     }
+    ui::section(&format!("New project / {template}"));
     let os = backend()?;
     // Resolve before making the destination; never write into an existing project.
     let template_dir = os.join("examples/user-appliance");
@@ -351,11 +364,19 @@ fn create(args: &[String]) -> Result<()> {
             "# {name}\n\nRun `appliance doctor`, `appliance build`, then `appliance run`.\nEdit src/bin/build-spec.rs to describe the OS and assets/ for files.\nAdd guest binaries to the comma-separated binaries setting in appliance.toml.\nThe platform version is described in appliance.toml. Run appliance prepare after cloning to restore the generated SDK link.\n"
         ),
     )?;
-    println!(
-        "Created {}\ncd {}\nappliance doctor\nappliance build\nappliance run",
-        name,
-        destination.display()
+    ui::line("Created", format!("{name} at {}", destination.display()));
+    ui::line(
+        "Next",
+        format!(
+            "cd '{}'",
+            destination
+                .display()
+                .to_string()
+                .replace(char::from(39), "'\\''")
+        ),
     );
+    ui::line("Next", "appliance doctor --build");
+    ui::line("Next", "appliance build");
     Ok(())
 }
 fn cargo(p: &Project, bin: &str, guest: bool) -> Result<()> {
@@ -371,33 +392,10 @@ fn cargo(p: &Project, bin: &str, guest: bool) -> Result<()> {
     }
     run(&mut c)
 }
-fn image_tools_shell(p: &Project, rebuild_kernel: bool) -> Result<bool> {
-    let mut missing = Vec::new();
-    for tool in ["cargo", "python3", "grub-mkrescue", "xorriso", "sha256sum"] {
-        if !Command::new("sh")
-            .args(["-c", "command -v \"$1\" >/dev/null", "tools", tool])
-            .status()?
-            .success()
-        {
-            missing.push(tool);
-        }
-    }
+fn image_tools_shell(p: &Project, o: &Options) -> Result<bool> {
+    let missing = host::preflight(p.get("target")?, o.format != Format::Iso)?;
     if missing.is_empty() {
         return Ok(false);
-    }
-    if env::var_os("APPLIANCE_IMAGE_SHELL").is_some() {
-        return Err(format!("image tools still missing: {}", missing.join(", ")).into());
-    }
-    if !Command::new("sh")
-        .args(["-c", "command -v nix-shell >/dev/null"])
-        .status()?
-        .success()
-    {
-        return Err(format!(
-            "install image tools: {} (or provide Nix)",
-            missing.join(", ")
-        )
-        .into());
     }
     let exe = env::current_exe()?;
     let quoted = format!(
@@ -407,18 +405,23 @@ fn image_tools_shell(p: &Project, rebuild_kernel: bool) -> Result<bool> {
             .replace('\'', "'\\''")
     );
     let command = format!(
-        "exec {quoted} build{}",
-        if rebuild_kernel {
-            " --rebuild-kernel"
-        } else {
-            ""
-        }
+        "exec {quoted} build --format {}{}",
+        o.format.name(),
+        if o.rebuild { " --rebuild-kernel" } else { "" }
     );
-    println!("Preparing image tools with Nix: {}", missing.join(", "));
-    run(Command::new("nix-shell")
+    ui::line(
+        "Fallback",
+        format!("Nix will provide {}", missing.join(", ")),
+    );
+    let mut shell = Command::new("nix-shell");
+    shell.args(["-p", "grub2", "xorriso", "mtools"]);
+    if o.format != Format::Iso && !has_tool("mke2fs") {
+        shell.arg("e2fsprogs");
+    }
+    run(shell
         .current_dir(&p.root)
         .env("APPLIANCE_IMAGE_SHELL", "1")
-        .args(["-p", "grub2", "xorriso", "python3", "--run", &command]))?;
+        .args(["--run", &command]))?;
     Ok(true)
 }
 
@@ -447,28 +450,36 @@ fn verify_kernel_cache(p: &Project, os: &Path, kernel: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build(p: &Project, rebuild_kernel: bool) -> Result<()> {
-    let os = prepare(p)?;
-    if image_tools_shell(p, rebuild_kernel)? {
+fn build(p: &Project, o: Options) -> Result<()> {
+    let out = p.output();
+    let ova = out.join("image.ova");
+    if o.format != Format::Iso && ova.symlink_metadata().is_ok() {
+        return Err(format!(
+            "move {} before rebuilding OVA or use appliance export with a new path",
+            ova.display()
+        )
+        .into());
+    }
+    if image_tools_shell(p, &o)? {
         return Ok(());
     }
-    let out = p.output();
+    let rebuild_kernel = o.rebuild;
+    ui::section(&format!("Build / {} / {}", p.get("name")?, o.format.name()));
+    let os = prepare(p)?;
+    ui::line("Backend", format!("{VERSION} at {}", os.display()));
     fs::create_dir_all(&out)?;
-    // Exclusive create prevents two builders from mutating the same rootfs.
-    let lock = out.join("build.lock");
-    let _guard = Lock::acquire(&lock)?;
+    let _guard = Lock::acquire(&out.join("build.lock"))?;
     project_target::prepare(&p.root)?;
-    if let Ok(targets) = Command::new("rustup")
-        .args(["target", "list", "--installed"])
-        .output()
-        && targets.status.success()
-        && !p.guest_binaries()?.is_empty()
-        && !String::from_utf8_lossy(&targets.stdout)
-            .lines()
-            .any(|line| line == p.get("target").unwrap_or(""))
-    {
-        run(Command::new("rustup").args(["target", "add", p.get("target")?]))?;
+    let target = p.get("target")?;
+    if !host::target_ready(target) {
+        run(Command::new("rustup").args(["target", "add", target]))?;
+        if !host::target_ready(target) {
+            return Err(
+                format!("active rustc still lacks {target}. Check rustup show and PATH.").into(),
+            );
+        }
     }
+    ui::line("Compile", format!("host builder and {target} guest"));
     cargo(p, p.get("builder")?, false)?;
     for bin in p.guest_binaries()? {
         cargo(p, bin, true)?;
@@ -508,17 +519,16 @@ fn build(p: &Project, rebuild_kernel: bool) -> Result<()> {
                 )
                 .env("APPLIANCE_KERNEL_OUTPUT", &kernel))?;
         } else {
-            println!(
-                "Using verified compatible cached kernel {}",
-                kernel.display()
-            );
+            ui::line("Kernel", format!("verified {}", kernel.display()));
         }
     }
     if !kernel.is_file() {
         return Err(format!("kernel not found: {}", kernel.display()).into());
     }
     let hook = p.root.join("target/release").join(p.get("builder")?);
+    ui::line("Image", "Assemble guest filesystem and bootable ISO");
     run(Command::new(os.join("scripts/build/build-initramfs.sh"))
+        .env_remove("CARGO_TARGET_DIR")
         .env("APPLIANCE_OUTPUT_DIR", &out)
         .env("APPLIANCE_ROOTFS_HOOK", hook))?;
     let iso = out.join("iso-root");
@@ -537,11 +547,14 @@ fn build(p: &Project, rebuild_kernel: bool) -> Result<()> {
     )?;
     let image = out.join("image.iso");
     let pending = out.join("image.pending.iso");
-    run(Command::new("grub-mkrescue")
-        .env("SOURCE_DATE_EPOCH", "315532800")
-        .arg("-o")
-        .arg(&pending)
-        .arg(&iso))?;
+    run(
+        Command::new(host::grub().ok_or("GRUB rescue tool missing")?)
+            .env("SOURCE_DATE_EPOCH", "315532800")
+            .arg("-o")
+            .arg(&pending)
+            .arg(&iso),
+    )?;
+    host::verify_iso(&pending)?;
     fs::rename(pending, &image)?;
     run(Command::new("sha256sum")
         .arg(&image)
@@ -587,10 +600,27 @@ fn build(p: &Project, rebuild_kernel: bool) -> Result<()> {
         }
     }
     fs::write(out.join("build-info.txt"), provenance)?;
-    println!(
-        "Built {} ({} bytes)",
-        image.display(),
-        fs::metadata(&image)?.len()
+    ui::line(
+        if o.format == Format::Ova {
+            "Boot ISO"
+        } else {
+            "ISO"
+        },
+        format!(
+            "{} ({} bytes)",
+            image.display(),
+            fs::metadata(&image)?.len()
+        ),
+    );
+    if o.format != Format::Iso {
+        ui::line("Package", "Create a clean VirtualBox appliance");
+        export::write(p, &ova, true)?;
+        ui::line("OVA", ova.display());
+    }
+    ui::line("OK", "Build complete");
+    ui::line(
+        "Next",
+        "appliance run --provider virtualbox  or  appliance run --provider qemu",
     );
     Ok(())
 }
@@ -691,6 +721,7 @@ fn qemu(p: &Project) -> Result<()> {
             .arg(&pending))?;
         fs::rename(pending, &disk)?;
     }
+    ui::line("Boot", image.display());
     let mut command =
         Command::new(env::var_os("QEMU").unwrap_or_else(|| "qemu-system-x86_64".into()));
     let acceleration = if fs::OpenOptions::new()
@@ -920,7 +951,10 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
 fn export_backend(destination: &str) -> Result<()> {
     let destination = env::current_dir()?.join(destination);
     export_backend_from(&backend()?, &destination)?;
-    println!("Exported platform {VERSION} to {}", destination.display());
+    ui::line(
+        "Exported",
+        format!("Backend {VERSION} at {}", destination.display()),
+    );
     Ok(())
 }
 fn export_backend_from(source: &Path, destination: &Path) -> Result<()> {
@@ -947,11 +981,12 @@ fn export_backend_from(source: &Path, destination: &Path) -> Result<()> {
     for file in ["Cargo.toml", "Cargo.lock"] {
         fs::copy(source.join(file), destination.join(file))?;
     }
+    // Use the host toolchain in installed backends. The checkout pin also requests
+    // development components that should never be fetched during an image build.
     for file in [
         "LICENSE",
         "THIRD_PARTY.md",
         "README.md",
-        "rust-toolchain.toml",
         "CHANGELOG.md",
         "appliance",
     ] {
@@ -1008,89 +1043,6 @@ fn has_tool(tool: &str) -> bool {
         .status()
         .is_ok_and(|s| s.success())
 }
-fn doctor(args: &[String]) -> Result<()> {
-    if args.iter().any(|a| a != "--build" && a != "--run") {
-        return Err("usage: appliance doctor [--build|--run]".into());
-    }
-    let build = args.is_empty() || args.iter().any(|a| a == "--build");
-    let runtime = args.is_empty() || args.iter().any(|a| a == "--run");
-    let p = Project::load()?;
-    let os = p.backend()?;
-    println!("Project: {}\nBackend: {}", p.root.display(), os.display());
-    let nix = has_tool("nix-shell");
-    let mut missing = Vec::new();
-    for tool in ["cargo", "python3", "sha256sum"] {
-        let ok = has_tool(tool);
-        println!("{} {tool}", if ok { "OK" } else { "MISSING" });
-        if !ok {
-            missing.push(tool);
-        }
-    }
-    if build {
-        for tool in ["grub-mkrescue", "xorriso"] {
-            if has_tool(tool) {
-                println!("OK {tool}");
-            } else if nix {
-                println!("NIX {tool} (provided automatically during build)");
-            } else {
-                println!("MISSING {tool}");
-                missing.push(tool);
-            }
-        }
-        if let Ok(targets) = Command::new("rustup")
-            .args(["target", "list", "--installed"])
-            .output()
-        {
-            if String::from_utf8_lossy(&targets.stdout)
-                .lines()
-                .any(|t| t == p.get("target").unwrap_or(""))
-            {
-                println!("OK Rust guest target");
-            } else {
-                println!("AUTO Rust guest target (rustup installs it during build)");
-            }
-        } else {
-            println!(
-                "INFO rustup unavailable; provide the guest target using your Rust installation"
-            );
-        }
-    }
-    if runtime {
-        let vbox = has_tool("VBoxManage");
-        let qemu = env::var_os("QEMU").is_some() || has_tool("qemu-system-x86_64");
-        if vbox {
-            println!("OK VirtualBox provider");
-        }
-        if qemu {
-            println!("OK QEMU provider");
-        }
-        if !vbox && !qemu {
-            println!("INFO no local VM provider (install VirtualBox or QEMU to run images)");
-            if !build {
-                missing.push("VirtualBox or QEMU");
-            }
-        }
-        if has_tool("mke2fs") {
-            println!("OK mke2fs");
-        } else if nix {
-            println!("NIX mke2fs (provided when creating a VirtualBox data disk)");
-        } else if vbox || qemu {
-            missing.push("mke2fs");
-        }
-    }
-    if !missing.is_empty() {
-        return Err(format!("missing dependencies: {}", missing.join(", ")).into());
-    }
-    println!(
-        "Ready{}",
-        if build && nix {
-            " (image tools may use Nix)"
-        } else {
-            ""
-        }
-    );
-    Ok(())
-}
 fn vm_state(p: &Project) -> Result<String> {
     let info = Command::new("VBoxManage")
         .args(["showvminfo", p.get("name")?, "--machinereadable"])
@@ -1112,16 +1064,19 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
     let name = p.get("name")?;
     let state = vm_state(p)?;
     if state == "poweroff" || state == "aborted" {
-        println!("VM '{name}' is already off");
+        ui::line("Info", format!("VM '{name}' is already off"));
         return Ok(());
     }
     if state == "saved" {
         if !force {
-            println!("VM '{name}' is saved and not running; --force discards the saved state");
+            ui::line(
+                "Info",
+                format!("VM '{name}' is saved and not running; --force discards the saved state"),
+            );
             return Ok(());
         }
         run(Command::new("VBoxManage").args(["discardstate", name]))?;
-        println!("Discarded saved state of '{name}'");
+        ui::line("OK", format!("Discarded saved state of '{name}'"));
         return Ok(());
     }
     if !["running", "paused"].contains(&state.as_str()) {
@@ -1131,12 +1086,12 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
         if state == "paused" {
             run(Command::new("VBoxManage").args(["controlvm", name, "resume"]))?;
         }
-        println!("Requesting ACPI shutdown of '{name}'...");
+        ui::line("Stop", format!("Requesting ACPI shutdown of '{name}'..."));
         run(Command::new("VBoxManage").args(["controlvm", name, "acpipowerbutton"]))?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
         loop {
             if ["poweroff", "aborted"].contains(&vm_state(p)?.as_str()) {
-                println!("Stopped '{name}'");
+                ui::line("OK", format!("Stopped '{name}'"));
                 return Ok(());
             }
             if std::time::Instant::now() >= deadline {
@@ -1144,14 +1099,17 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        println!("Guest did not shut down in {timeout}s; forcing power-off.");
+        ui::line(
+            "WARN",
+            format!("Guest did not shut down in {timeout}s; forcing power-off."),
+        );
     }
     ensure_owned_vm(p)?;
     run(Command::new("VBoxManage").args(["controlvm", name, "poweroff"]))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if ["poweroff", "aborted"].contains(&vm_state(p)?.as_str()) {
-            println!("Stopped '{name}' (data disk kept)");
+            ui::line("OK", format!("Stopped '{name}' (data disk kept)"));
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
@@ -1162,33 +1120,35 @@ fn stop(p: &Project, force: bool, timeout: u64) -> Result<()> {
 }
 fn main() {
     if let Err(e) = dispatch() {
-        eprintln!("appliance: {e}");
+        ui::error(e);
         std::process::exit(1);
     }
 }
 fn dispatch() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() == 2
+        && matches!(
+            args[0].as_str(),
+            "build" | "doctor" | "new" | "run" | "stop" | "prepare" | "backend" | "export"
+        )
+        && matches!(args[1].as_str(), "-h" | "--help")
+    {
+        ui::help(Some(&args[0]));
+        return Ok(());
+    }
     match args.first().map(String::as_str).unwrap_or("help") {
         "new" => create(&args[1..]),
         "backend" => match args.get(1).map(String::as_str) {
             Some("export") if args.len()==3=>export_backend(&args[2]),
             Some("pack") if args.len()==3=>cache::pack(&backend()?,&env::current_dir()?.join(&args[2])),
-            Some("install") if args.len()==3 || (args.len()==5 && args[3]=="--sha256")=>{let path=cache::install(&args[2],args.get(4).map(String::as_str))?;println!("Backend: {}",path.display());Ok(())},
+            Some("install") if args.len()==3 || (args.len()==5 && args[3]=="--sha256")=>{let path=cache::install(&args[2],args.get(4).map(String::as_str))?;ui::line("Backend",path.display());Ok(())},
             Some("list") if args.len()==2=>cache::list(),
             _=>Err("usage: appliance backend install PATH|VERSION [--sha256 HASH] | pack FILE.tar.gz | export DIRECTORY | list".into()),
         },
         "export" => export::export(&args[1..]),
-        "doctor" => doctor(&args[1..]),
-        "prepare" => {let p=Project::load()?;let root=prepare(&p)?;println!("Prepared SDK from {}",root.display());Ok(())},
-        "build" => {
-            if args[1..].iter().any(|a| a != "--rebuild-kernel") {
-                return Err("usage: appliance build [--rebuild-kernel]".into());
-            }
-            build(
-                &Project::load()?,
-                args.iter().any(|a| a == "--rebuild-kernel"),
-            )
-        }
+        "doctor" => host::doctor(&args[1..]),
+        "prepare" => {let p=Project::load()?;let root=prepare(&p)?;ui::line("OK",format!("SDK ready at {}",root.join("crates/appliance-sdk").display()));ui::line("Next","appliance build");Ok(())},
+        "build" => {let options=Options::parse(&args[1..],false)?;build(&Project::load()?,options)}
         "run" => {
             let mut provider = "virtualbox";
             let mut recreate = false;
@@ -1213,10 +1173,11 @@ fn dispatch() -> Result<()> {
                 }
             }
             let p = Project::load()?;
+            ui::line("Start",format!("{} via {provider}",p.get("name")?));
             match provider {
-                "virtualbox" => vm(&p, "create", recreate),
-                "qemu" => qemu(&p),
-                _ => Err("unknown VM provider".into()),
+                "virtualbox" => { vm(&p,"create",recreate)?;ui::line("OK","VirtualBox started");ui::line("Next","appliance stop --timeout 20");Ok(()) },
+                "qemu" => { qemu(&p)?; ui::line("OK","QEMU exited");Ok(()) },
+                _=>Err("unknown VM provider".into()),
             }
         }
         "remove" => vm(&Project::load()?, "remove", false),
@@ -1236,11 +1197,9 @@ fn dispatch() -> Result<()> {
             Ok(())
         }
         "help" | "--help" | "-h" => {
-            println!(
-                "appliance new NAME [DIRECTORY] [--template minimal|router|firewall]\nappliance doctor [--build|--run]\nappliance prepare\nappliance build [--rebuild-kernel]\nappliance export FILE.iso|FILE.ova\nappliance run [--provider virtualbox|qemu] [--recreate]\nappliance stop [--force] [--timeout SECONDS]\nappliance remove\nappliance release NAME [--sign-key FILE]\nappliance activate NAME [--verify-key FILE]\n\nappliance backend export DIRECTORY\nappliance backend pack FILE.tar.gz\nappliance backend install PATH|VERSION [--sha256 HASH]\nappliance backend list\n\nLocal backend: APPLIANCE_BACKEND=/path/to/appliance-rs\nInstall: cargo install appliance-cli --locked\nGitHub: cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v{VERSION} --locked appliance-cli"
-            );
+            ui::help(None);
             Ok(())
         }
-        other => Err(format!("unknown command: {other}").into()),
+        other => Err(format!("unknown command: {other}. See appliance --help").into()),
     }
 }

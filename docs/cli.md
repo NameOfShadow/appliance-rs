@@ -1,12 +1,10 @@
 # Appliance CLI guide
 
-Build an independent Linux x86_64 project on a Linux x86_64 host. Install
-Rust 1.88+, the musl target, Python 3.11+, curl, tar, sha256sum, GRUB BIOS
-tools, xorriso, cpio and mtools. Nix can supply image tools during the build.
-See [host setup](../README.md#requirements).
+Build an independent Linux x86_64 project on a Linux x86_64 host. See
+[host setup](../README.md#requirements) for the required tools.
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.1 --locked appliance-cli
 appliance --version
 appliance new my-app
 cd my-app
@@ -15,10 +13,63 @@ appliance build
 appliance run
 ```
 
-For the crates.io package use `cargo install appliance-cli --version 0.2.0`.
+For the crates.io package use `cargo install appliance-cli --version 0.2.1`.
 In a platform checkout use `cargo install --path crates/appliance-cli`.
 The root `./appliance` launcher also exposes checkout maintenance commands.
 For publication see the [crate guide](crates-io.md).
+
+## Choose an image format
+
+| Command | Output in `.appliance/` | Additional requirements |
+| --- | --- | --- |
+| `appliance build` or `appliance build --format iso` | `image.iso` | None beyond the image build tools |
+| `appliance build --format ova` | `image.ova` and its intermediate boot ISO | VBoxManage and mke2fs |
+| `appliance build --format both` | `image.iso` and `image.ova` | VBoxManage and mke2fs |
+
+Both formats share one build. The OVA contains the same ISO and a fresh
+data disk. Move an existing `image.ova` before rebuilding it. To keep the
+old OVA and use a new filename, build an ISO and run `appliance export
+candidate.ova`. Export uses the last build without recompiling your project.
+
+```sh
+appliance doctor --format iso --provider qemu
+appliance doctor --format both --provider virtualbox
+appliance build --format both
+```
+
+Choose the doctor command that matches your workflow. `--format` selects
+build checks and `--provider` selects runtime checks. `--build` checks the
+default ISO build. A missing required tool results in `MISSING` and a
+nonzero exit status. `WARN` identifies optional tools or fallback paths.
+
+An excerpt from `appliance doctor --format iso --provider qemu` on Debian 13
+shows the native build tools.
+
+```text
+Host
+  OK       Debian GNU/Linux 13 (trixie) / x86_64
+Toolchain
+  OK       cargo 1.96.0
+  OK       rustc 1.96.0
+  OK       cc
+  OK       bash
+  OK       sha256sum
+  OK       python3 >= 3.11
+  OK       x86_64-unknown-linux-musl
+Image tools
+  OK       grub-mkrescue
+  OK       xorriso
+  OK       mcopy
+  OK       mformat
+```
+
+The CLI detects tools on `PATH`. It uses `/etc/os-release` for the host
+label and package hints. The native ISO and QEMU path was tested on
+Ubuntu 24.04 and Debian 13. Fedora and Arch package suggestions have
+not been validated end to end. NixOS can use `nix-shell` for missing
+image tools. Set `APPLIANCE_USE_NIX=0` to disable fallback or `1` to
+allow it on another Linux distribution. QEMU needs xorriso and mke2fs
+on the host.
 
 ## How the CLI builds your appliance
 
@@ -89,6 +140,16 @@ Use guest `poweroff` to end a QEMU session.
 
 ## Backend and cache
 
+The first HTTPS download shows the transferred size and average speed.
+When the server reports a total, the CLI adds a percentage and estimated
+time remaining. It verifies SHA-256 before unpacking, prints the cache
+location and reports a cache hit on reuse. A terminal displays live updates.
+Pipes and CI logs get a plain summary. Set `NO_COLOR=1` to disable color.
+
+Projects pin their platform version and backend checksum. For a 0.2.0
+project, keep the matching CLI or port your code and settings into a fresh
+0.2.1 project. Preserve any persistent data separately.
+
 The first `appliance new` fetches `backend.sha256` and `backend.tar.gz` from
 the matching GitHub release. The cache lives under `$XDG_CACHE_HOME/appliance`
 or `$HOME/.cache/appliance`. Set `APPLIANCE_CACHE_DIR` to use another location.
@@ -136,7 +197,7 @@ snapshot and VM files live under `.appliance/`. Only remove a stale
 
 Rebuild after source changes. `appliance export FILE.iso` copies the last
 build. `appliance export FILE.ova` needs VBoxManage (tested on VirtualBox 7.2),
-mke2fs or Nix, and the project backend. It exports a temporary powered-off VM
+mke2fs, and the project backend. It exports a temporary powered-off VM
 with the bootable ISO and a fresh 1 GiB ext4 disk, then unregisters it. Existing
 VM data stays on the host. Use a new filename in an existing directory on a
 filesystem supporting hard links. Choose a unique VM name on import.

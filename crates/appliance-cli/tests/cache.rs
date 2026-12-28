@@ -61,6 +61,7 @@ fn fixture(root: &Path) -> PathBuf {
             "[package]\nname = \"backend\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         ),
         ("Cargo.lock", "# fixture\n"),
+        ("rust-toolchain.toml", "# checkout only\n"),
         ("scripts/build/build-initramfs.sh", "#!/bin/sh\nexit 0\n"),
         (
             "crates/appliance-sdk/Cargo.toml",
@@ -109,12 +110,18 @@ fn default_https_registry_downloads_without_checkout_and_reuses_cache_offline() 
     fs::write(
         &curl,
         r#"#!/bin/sh
-for argument do url=$argument; done
+for argument do
+  if [ "$prev" = --dump-header ]; then headers=$argument; fi
+  prev=$argument
+  url=$argument
+done
 printf '%s\n' "$url" >> "$FAKE_DOWNLOAD_LOG"
 test ! -f "$FAKE_ARCHIVES/offline" || exit 7
 case "$url" in
  "$FAKE_REGISTRY/backend.sha256") cat "$FAKE_ARCHIVES/backend.sha256" ;;
- "$FAKE_REGISTRY/backend.tar.gz") cat "$FAKE_ARCHIVES/backend.tar.gz" ;;
+ "$FAKE_REGISTRY/backend.tar.gz")
+    printf 'HTTP/2 302\r\nContent-Length: 0\r\n\r\nHTTP/2 200\r\ncontent-length: %s\r\n\r\n' "$(wc -c < "$FAKE_ARCHIVES/backend.tar.gz")" > "$headers"
+    cat "$FAKE_ARCHIVES/backend.tar.gz" ;;
  *) echo 'Unexpected download URL' >&2; exit 1 ;;
 esac
 "#,
@@ -139,7 +146,21 @@ esac
             .output()
             .unwrap()
     };
-    ok(call(&root.0, &["new", "standalone"]));
+    let fresh = call(&root.0, &["new", "standalone"]);
+    let text = String::from_utf8_lossy(&fresh.stdout);
+    for label in [
+        "100%", "/s", "ETA 0s", "SHA-256", "Verified", "Unpack", "Cached",
+    ] {
+        assert!(text.contains(label), "{text}");
+    }
+    assert!(!text.contains(['\r', '\x1b']));
+    ok(fresh);
+    let sdk = root
+        .0
+        .join("standalone/.appliance/sdk")
+        .canonicalize()
+        .unwrap();
+    assert!(!sdk.join("../../rust-toolchain.toml").exists());
     let expected_downloads = format!("{registry}/backend.sha256\n{registry}/backend.tar.gz\n");
     assert_eq!(fs::read_to_string(&log).unwrap(), expected_downloads);
     let moved = root.0.join("portable-project");
@@ -147,7 +168,10 @@ esac
     fs::remove_file(moved.join(".appliance/sdk")).unwrap();
     fs::write(root.0.join("offline"), "").unwrap();
     ok(call(&moved, &["prepare"]));
-    ok(call(&root.0, &["new", "another-project"]));
+    let cached = call(&root.0, &["new", "another-project"]);
+    let text = String::from_utf8_lossy(&cached.stdout);
+    assert!(text.contains("Hit for backend") && !text.contains("Download"));
+    ok(cached);
     assert_eq!(fs::read_to_string(&log).unwrap(), expected_downloads);
     let manifest = fs::read_to_string(moved.join("appliance.toml")).unwrap();
     assert!(manifest.contains(&format!("backend = \"cache:{VERSION}\"")));

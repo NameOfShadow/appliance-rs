@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$PROJECT_ROOT/scripts/build/host-tools.sh"
 cd "$PROJECT_ROOT"
 
 SIZE=${1:-1G}
@@ -10,14 +11,15 @@ if [[ "$OUTPUT" != /* ]]; then
 fi
 
 if ! command -v mke2fs >/dev/null 2>&1; then
-  if ! command -v nix-shell >/dev/null 2>&1; then
-    echo "mke2fs is required (or install Nix to provide e2fsprogs)" >&2
+  if [[ "${APPLIANCE_DISK_SHELL:-0}" == 1 ]] || ! allow_image_shell; then
+    echo "mke2fs is required. Install e2fsprogs and check PATH." >&2
     exit 1
   fi
   APPLIANCE_DATA_PROJECT_DIR="$PWD"
   APPLIANCE_DATA_SIZE="$SIZE"
   APPLIANCE_DATA_OUTPUT="$OUTPUT"
   export APPLIANCE_DATA_PROJECT_DIR APPLIANCE_DATA_SIZE APPLIANCE_DATA_OUTPUT
+  export APPLIANCE_DISK_SHELL=1
   exec nix-shell -p e2fsprogs --run \
     'cd "$APPLIANCE_DATA_PROJECT_DIR" && exec ./scripts/vm/create-data-disk.sh "$APPLIANCE_DATA_SIZE" "$APPLIANCE_DATA_OUTPUT"'
 fi

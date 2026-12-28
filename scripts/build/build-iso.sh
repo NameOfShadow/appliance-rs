@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$PROJECT_ROOT/scripts/build/host-tools.sh"
+select_busybox_compiler
 cd "$PROJECT_ROOT"
 KERNEL=${1:-$PWD/dist/appliance-linux-7.3.11-bzImage}
 if [[ -n "${APPLIANCE_ROOTFS_HOOK:-}" ]]; then
@@ -39,7 +41,9 @@ elif find build/busybox-1.37.0 -type f -newer "$BUSYBOX" -print -quit | grep -q 
 fi
 
 NEEDS_NIX=false
-for tool in grub-mkrescue xorriso cpio gzip cargo; do
+GRUB=grub-mkrescue
+if ! command -v "$GRUB" >/dev/null && command -v grub2-mkrescue >/dev/null; then GRUB=grub2-mkrescue; fi
+for tool in "$GRUB" xorriso mcopy mformat cargo rustc python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     NEEDS_NIX=true
   fi
@@ -53,21 +57,22 @@ if [[ "$NEEDS_KERNEL_BUILD" == true ]]; then
     fi
   done
 fi
-if [[ "$NEEDS_BUSYBOX_BUILD" == true ]] && ! command -v x86_64-unknown-linux-musl-gcc >/dev/null 2>&1; then
+if [[ "$NEEDS_BUSYBOX_BUILD" == true ]] && ! command -v "${BUSYBOX_CC:-x86_64-unknown-linux-musl-gcc}" >/dev/null 2>&1; then
   NEEDS_NIX=true
 fi
 
 if [[ "$NEEDS_NIX" == true ]]; then
-  if ! command -v nix-shell >/dev/null 2>&1; then
-    echo "missing image build tools; install Nix or add the tools to PATH" >&2
+  if [[ "${APPLIANCE_ISO_SHELL:-0}" == 1 ]] || ! allow_image_shell; then
+    echo "missing image build tools. Check the build guide and PATH." >&2
     exit 1
   fi
   APPLIANCE_BUILD_PROJECT_DIR="$PWD"
   APPLIANCE_BUILD_KERNEL="$KERNEL"
   APPLIANCE_BUILD_ROOTFS_HOOK="${APPLIANCE_ROOTFS_HOOK:-}"
   export APPLIANCE_BUILD_PROJECT_DIR APPLIANCE_BUILD_KERNEL APPLIANCE_BUILD_ROOTFS_HOOK
+  export APPLIANCE_ISO_SHELL=1
   exec nix-shell --keep APPLIANCE_BUILD_ROOTFS_HOOK \
-    -p grub2 xorriso pkgsCross.musl64.stdenv.cc gnumake gcc binutils flex bison bc perl elfutils \
+    -p grub2 xorriso mtools python3 pkgsCross.musl64.stdenv.cc gnumake gcc binutils flex bison bc perl elfutils \
     llvmPackages_21.clang-unwrapped llvmPackages_21.llvm llvmPackages_21.lld rust-bindgen --run \
     'cd "$APPLIANCE_BUILD_PROJECT_DIR" && APPLIANCE_ROOTFS_HOOK="$APPLIANCE_BUILD_ROOTFS_HOOK" exec ./scripts/build/build-iso.sh "$APPLIANCE_BUILD_KERNEL"'
 fi
@@ -95,5 +100,5 @@ menuentry "Appliance OS" {
 }
 EOF
 VERSION=$(python3 tools/check-version.py)
-grub-mkrescue -o "dist/appliance-os-$VERSION.iso" "$ISO"
+"$GRUB" -o "dist/appliance-os-$VERSION.iso" "$ISO"
 echo "Built $PWD/dist/appliance-os-$VERSION.iso"

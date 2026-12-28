@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$PROJECT_ROOT/scripts/build/host-tools.sh"
+select_busybox_compiler
 JOBS=${JOBS:-2}
 # musl-gcc on Ubuntu does not search the host's Linux UAPI headers. Export
 # sanitised headers from our pinned kernel, keeping glibc headers out of the

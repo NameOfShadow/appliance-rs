@@ -6,12 +6,6 @@ pub(super) fn export(args: &[String]) -> Result<()> {
     let [file] = args else {
         return Err(USAGE.into());
     };
-    if file == "--help" || file == "-h" {
-        println!(
-            "{USAGE}\nExport the last build without overwriting files. OVA needs VirtualBox and creates a fresh data disk."
-        );
-        return Ok(());
-    }
     let dest = Path::new(file);
     let ova = match dest.extension().and_then(|s| s.to_str()) {
         Some("iso") => false,
@@ -31,6 +25,20 @@ pub(super) fn export(args: &[String]) -> Result<()> {
     if fs::read(out.join("build-manifest.toml"))? != fs::read(p.root.join("appliance.toml"))? {
         return Err("manifest changed; run appliance build first".into());
     }
+    if ova {
+        super::host::ova()?;
+    }
+    super::ui::section("Export");
+    write(&p, dest, ova)?;
+    super::ui::line(
+        if ova { "OVA" } else { "ISO" },
+        dest.canonicalize()?.display(),
+    );
+    Ok(())
+}
+// Both callers hold the project build lock for the complete snapshot.
+pub fn write(p: &Project, dest: &Path, ova: bool) -> Result<()> {
+    let image = p.output().join("image.iso");
     let id = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
     let name = format!("export-{}", id.trim());
     let dir = dest.parent().unwrap().join(format!(".{name}"));
@@ -40,7 +48,7 @@ pub(super) fn export(args: &[String]) -> Result<()> {
         let iso = work.join("image.iso");
         fs::copy(image, &iso)?;
         let artifact = if ova {
-            make_ova(&p, &work, &name)?;
+            make_ova(p, &work, &name)?;
             work.join("image.ova")
         } else {
             iso
@@ -54,9 +62,7 @@ pub(super) fn export(args: &[String]) -> Result<()> {
     } else if let Err(e) = fs::remove_dir_all(&dir) {
         eprintln!("Could not clean {}: {e}", dir.display());
     }
-    result?;
-    println!("Exported {file}");
-    Ok(())
+    result
 }
 
 fn make_ova(p: &Project, work: &Path, name: &str) -> Result<()> {

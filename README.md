@@ -32,25 +32,31 @@ appliance-rs provides the image build and guest runtime.
 
 ## Requirements
 
-The supported build host and guest architecture is **Linux x86_64**.
+Linux x86_64 hosts need Cargo and Rust 1.88+ with the
+`x86_64-unknown-linux-musl` standard library. Keep a C linker (`cc`),
+Bash, Python 3.11+, sha256sum, curl and CA certificates on `PATH` or
+available to the system. Image builds use `grub-mkrescue` or
+`grub2-mkrescue` with GRUB i386-pc modules, xorriso and mtools.
+A VM provider is optional for ISO builds.
 
-| Component | Requirement |
-| --- | --- |
-| Rust | 1.88 or newer, with `x86_64-unknown-linux-musl` |
-| Image tools | GRUB BIOS tools, xorriso, mtools and cpio |
-| Backend tools | Python 3.11 or newer, curl, tar and sha256sum |
-| Virtual machine | VirtualBox or `qemu-system-x86_64` |
-
-On Ubuntu, install the host tools:
+On Ubuntu 24.04 and Debian 13, install the host tools with your package
+manager. Run the package command with administrative privileges and the
+rustup command as the developer.
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y grub-pc-bin grub-common xorriso mtools cpio python3 curl
+apt-get install build-essential python3 curl ca-certificates grub-common grub-pc-bin xorriso mtools e2fsprogs
 rustup target add x86_64-unknown-linux-musl
 ```
 
-Install VirtualBox separately, or install QEMU with
-`sudo apt-get install qemu-system-x86`.
+For QEMU, add `qemu-system-x86`. For VirtualBox and OVA export, install
+VirtualBox separately and check that `VBoxManage` is on `PATH`.
+Disk creation uses `mke2fs` from e2fsprogs.
+
+The CLI looks for host tools on `PATH` first. On NixOS, missing image
+tools can come from `nix-shell`. Set `APPLIANCE_USE_NIX=0` to disable
+this fallback or `APPLIANCE_USE_NIX=1` to opt in on another distribution.
+The CLI never runs a system package manager.
+
 The packaged backend supplies kernels and BusyBox. Rebuilding them requires
 additional tools listed in the [build guide](docs/releasing.md).
 
@@ -64,7 +70,7 @@ Install the published crate with `cargo install appliance-cli`. See the
 To install directly from the release tag:
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.1 --locked appliance-cli
 ```
 
 This installs the `appliance` command in Cargo's bin directory, normally
@@ -79,11 +85,11 @@ For instructions on publishing the CLI, see the
 
 Download the Linux CLI archive and `SHA256SUMS` from
 [Releases](https://github.com/NameOfShadow/appliance-rs/releases).
-For version 0.2.0:
+For version 0.2.1:
 
 ```sh
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.0/appliance-x86_64-linux-musl.tar.gz
-curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.0/SHA256SUMS
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.1/appliance-x86_64-linux-musl.tar.gz
+curl -fLO https://github.com/NameOfShadow/appliance-rs/releases/download/v0.2.1/SHA256SUMS
 sha256sum --ignore-missing --check SHA256SUMS
 tar -xzf appliance-x86_64-linux-musl.tar.gz
 install -Dm755 appliance-x86_64-linux-musl "$HOME/.local/bin/appliance"
@@ -149,6 +155,30 @@ Recreation preserves the data disk. `stop` requests an ACPI shutdown and falls
 back to a forced power-off if the guest does not respond before the timeout.
 For QEMU, run `poweroff` in the guest; host `stop` and `remove` manage VirtualBox.
 
+## Choose an image format
+
+| Command | Output in `.appliance/` | Additional requirements |
+| --- | --- | --- |
+| `appliance build` or `appliance build --format iso` | `image.iso` | None beyond the image build tools |
+| `appliance build --format ova` | `image.ova` and its intermediate boot ISO | VBoxManage and mke2fs |
+| `appliance build --format both` | `image.iso` and `image.ova` | VBoxManage and mke2fs |
+
+Both formats share one build. The OVA contains the same ISO and a fresh
+data disk. Move an existing `image.ova` before rebuilding it. To keep the
+old OVA and use a new filename, build an ISO and run `appliance export
+candidate.ova`. Export uses the last build without recompiling your project.
+
+```sh
+appliance doctor --format iso --provider qemu
+appliance doctor --format both --provider virtualbox
+appliance build --format both
+```
+
+Choose the doctor command that matches your workflow. `--format` selects
+build checks and `--provider` selects runtime checks. `--build` checks the
+default ISO build. A missing required tool results in `MISSING` and a
+nonzero exit status. `WARN` identifies optional tools or fallback paths.
+
 ## Export ISO and OVA images
 
 Run these commands in your project after rebuilding any changed sources.
@@ -161,7 +191,7 @@ appliance export my-app.ova
 
 Use new filenames on a filesystem supporting hard links. ISO export copies
 the last build. OVA export additionally requires VBoxManage (tested with
-VirtualBox 7.2), mke2fs or Nix, and the project backend. It packages the
+VirtualBox 7.2), mke2fs, and the project backend. It packages the
 bootable ISO and a fresh 1 GiB ext4 disk using a temporary powered-off VM
 with your CPU, memory and network settings. Existing VM data stays private.
 

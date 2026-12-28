@@ -83,7 +83,12 @@ env -u APPLIANCE_BACKEND APPLIANCE_CACHE_DIR="$WORK/cache" \
   "$CLI" new release-check "$WORK/release-check"
 (
   cd "$WORK/release-check"
-  env -u APPLIANCE_BACKEND APPLIANCE_CACHE_DIR="$WORK/cache" "$CLI" build
+  unset APPLIANCE_BACKEND
+  export APPLIANCE_USE_NIX=0
+  "$CLI" doctor --build
+  "$CLI" build --format iso
+  "$CLI" export "$WORK/standalone.iso"
+  cmp .appliance/image.iso "$WORK/standalone.iso"
 )
 # A built project must survive relocation without stale embedded source paths.
 mv "$WORK/release-check" "$WORK/release-check-moved"

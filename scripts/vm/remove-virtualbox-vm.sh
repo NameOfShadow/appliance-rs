@@ -119,4 +119,4 @@ if [[ "$REGISTERED" == true ]]; then
   done
 fi
 rm -rf -- "$VM_DIR"
-echo "Removed VM '$VM_NAME'. The ISO and dist/appliance-data.vdi were kept."
+echo "Removed VM '$VM_NAME'. Kept the ISO and data disk at ${APPLIANCE_VM_DATA:-$PWD/dist/appliance-data.vdi}."

@@ -1,5 +1,6 @@
 //! Versioned, content-addressed platform cache. No platform payload in the CLI.
 use super::{Result, VERSION, digest, validate_backend};
+use std::os::unix::fs::DirBuilderExt;
 use std::{
     env, fs,
     io::{Read, Write},
@@ -120,7 +121,7 @@ impl Stage {
         fs::create_dir_all(&parent)?;
         let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let path = parent.join(format!("{}-{id}", std::process::id()));
-        fs::create_dir(&path)?;
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self(path))
     }
 }
@@ -128,6 +129,29 @@ impl Drop for Stage {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+// Only use the final HTTP response. Redirects often have a different length.
+fn response_length(headers: &str) -> Option<u64> {
+    let mut size = None;
+    for line in headers.lines() {
+        if line.starts_with("HTTP/") {
+            size = None;
+        } else if let Some((key, value)) = line.split_once(':')
+            && key.eq_ignore_ascii_case("content-length")
+        {
+            size = value.trim().parse().ok();
+        }
+    }
+    size.filter(|&n| n > 0)
+}
+#[test]
+fn redirect_sizes_do_not_leak_into_progress() {
+    let h = "HTTP/2 302\r\ncontent-length: 20\r\n\r\nHTTP/2 200\r\n";
+    assert_eq!(response_length(h), None);
+    assert_eq!(
+        response_length(&format!("{h}Content-Length: 1024\r\n")),
+        Some(1024)
+    );
 }
 fn fetch(source: &str, destination: &Path, limit: u64) -> Result<()> {
     if !source.starts_with("https://") {
@@ -138,6 +162,8 @@ fn fetch(source: &str, destination: &Path, limit: u64) -> Result<()> {
         fs::copy(source, destination)?;
         return Ok(());
     }
+    // Keep redirect headers private and remove them with the staging directory.
+    let headers = destination.with_extension("headers");
     let mut child = Command::new("curl")
         .args([
             "--disable",
@@ -153,12 +179,17 @@ fn fetch(source: &str, destination: &Path, limit: u64) -> Result<()> {
             "120",
             "--silent",
             "--show-error",
-            source,
+            "--dump-header",
         ])
+        .arg(&headers)
+        .arg(source)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("curl is needed to download the backend: {e}"))?;
+    let mut progress = (limit == MAX_DOWNLOAD).then(super::ui::Transfer::new);
+    let mut total = None;
+    let mut count = 0;
     let result = (|| -> Result<()> {
         let mut input = child
             .stdout
@@ -169,7 +200,23 @@ fn fetch(source: &str, destination: &Path, limit: u64) -> Result<()> {
             .create_new(true)
             .write(true)
             .open(destination)?;
-        let count = std::io::copy(&mut input, &mut output)?;
+        let mut buf = [0; 32768];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if count == 0 && progress.is_some() {
+                total = fs::read_to_string(&headers)
+                    .ok()
+                    .and_then(|h| response_length(&h));
+            }
+            count += n as u64;
+            output.write_all(&buf[..n])?;
+            if let Some(bar) = progress.as_mut() {
+                bar.update(count, total);
+            }
+        }
         if count > limit {
             return Err("platform download exceeds size limit".into());
         }
@@ -183,6 +230,9 @@ fn fetch(source: &str, destination: &Path, limit: u64) -> Result<()> {
     }
     if !child.wait()?.success() {
         return Err("platform download failed".into());
+    }
+    if let Some(bar) = progress {
+        bar.finish(count, total);
     }
     Ok(())
 }
@@ -261,6 +311,17 @@ fn install_archive(
     {
         return Err("backend archive SHA-256 mismatch".into());
     }
+    super::ui::line(
+        "SHA-256",
+        format!(
+            "{} {hash}",
+            if expected.is_some() {
+                "Verified"
+            } else {
+                "Computed"
+            }
+        ),
+    );
     let _lock = InstallLock::acquire(&hash)?;
     if let Ok(path) = installed(&hash) {
         if select_current {
@@ -275,6 +336,7 @@ fn install_archive(
     let stage = Stage::new()?;
     let unpacked = stage.0.join("backend");
     fs::create_dir(&unpacked)?;
+    super::ui::line("Unpack", format!("Backend {VERSION}"));
     helper("unpack", archive, &unpacked)?;
     validate_backend(&unpacked)?;
     for required in [
@@ -293,14 +355,21 @@ fn install_archive(
     if select_current {
         select(&hash)?;
     }
-    println!("Installed platform {VERSION} [{}]", &hash[..12]);
+    super::ui::line(
+        "OK",
+        format!("Installed platform {VERSION} [{}]", &hash[..12]),
+    );
+    super::ui::line("Cached", destination.display());
     Ok(destination)
 }
 fn from_registry(pin: Option<&str>) -> Result<PathBuf> {
     let base = registry()?;
     let stage = Stage::new()?;
     let checksum = stage.0.join("backend.sha256");
-    println!("Obtaining platform {VERSION} from configured registry...");
+    super::ui::line(
+        "Download",
+        format!("Platform {VERSION} from configured registry"),
+    );
     fetch(&registry_files(&base, "backend.sha256")?, &checksum, 4096)?;
     let text = fs::read_to_string(checksum)?;
     let expected = text
@@ -327,30 +396,35 @@ fn from_registry(pin: Option<&str>) -> Result<PathBuf> {
     )?;
     install_archive(&archive, Some(expected), pin.is_none())
 }
+fn cache_hit(root: PathBuf) -> PathBuf {
+    static NOTICE: std::sync::Once = std::sync::Once::new();
+    NOTICE.call_once(|| super::ui::line("Cache", format!("Hit for backend {VERSION}")));
+    root
+}
 pub fn resolve(pin: Option<&str>) -> Result<PathBuf> {
     if let Some(hash) = pin {
         if !valid_hash(hash) {
             return Err("invalid backend pin".into());
         }
         if let Ok(root) = installed(hash) {
-            return Ok(root);
+            return Ok(cache_hit(root));
         }
         return from_registry(Some(hash));
     }
     if let Ok(root) = current() {
-        return Ok(root);
+        return Ok(cache_hit(root));
     }
     from_registry(None)
 }
 pub fn default_backend(source: Option<&Path>) -> Result<PathBuf> {
     if let Ok(root) = current() {
-        return Ok(root);
+        return Ok(cache_hit(root));
     }
     if env::var_os("APPLIANCE_REGISTRY").is_some() || builtin_registry().is_some() {
         return from_registry(None);
     }
     if let Some(source) = source {
-        println!("Preparing platform {VERSION} in the user cache...");
+        super::ui::line("Backend", format!("Cache platform {VERSION}"));
         let stage = Stage::new()?;
         let snapshot = stage.0.join("snapshot");
         super::export_backend_from(source, &snapshot)?;
@@ -413,11 +487,15 @@ pub fn pack(source: &Path, output: &Path) -> Result<()> {
     helper("pack", &snapshot, output)?;
     let hash = digest(output)?;
     fs::write(checksum_file, format!("{hash}\n"))?;
-    println!(
-        "Packed {}: {} bytes, SHA-256 {hash}",
-        output.display(),
-        fs::metadata(output)?.len()
+    super::ui::line(
+        "Packed",
+        format!(
+            "{} ({} bytes)",
+            output.display(),
+            fs::metadata(output)?.len()
+        ),
     );
+    super::ui::line("SHA-256", hash);
     Ok(())
 }
 pub fn list() -> Result<()> {

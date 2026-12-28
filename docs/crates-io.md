@@ -37,9 +37,9 @@ Verify the public package outside the checkout with a fresh install root.
 
 ```sh
 root=$(mktemp -d)
-cargo install appliance-cli --version 0.2.0 --locked --root "$root"
+cargo install appliance-cli --version 0.2.1 --locked --root "$root"
 "$root/bin/appliance" --version
-./scripts/dev/check-standalone.sh 0.2.0 "$root/bin/appliance"
+./scripts/dev/check-standalone.sh 0.2.1 "$root/bin/appliance"
 ```
 
 See the [CLI guide](cli.md) for build dependencies and project examples.

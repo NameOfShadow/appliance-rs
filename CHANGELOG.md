@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+
+- Build an ISO, a VirtualBox OVA or both from a single compilation.
+- Discover Linux image tools on PATH and check the ISO for a BIOS boot entry.
+  Limit automatic Nix fallback to NixOS.
+- Check format and provider dependencies with `appliance doctor` and show
+  host-specific installation hints.
+- Show download size, speed, percentage and ETA when available, with clear
+  checksum, unpack and cache status. Keep redirected output plain.
+- Use the host Rust toolchain for cached backends without requesting the
+  checkout's development components.
+
 ## 0.2.0
 
 - Export bootable ISO and VirtualBox OVA files from the CLI.

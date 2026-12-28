@@ -14,7 +14,7 @@ The crate is named `appliance-cli`; the installed executable is `appliance`.
 You can also install a released GitHub tag directly:
 
 ```sh
-cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.0 --locked appliance-cli
+cargo install --git https://github.com/NameOfShadow/appliance-rs.git --tag v0.2.1 --locked appliance-cli
 ```
 
 ## Create an appliance
@@ -105,6 +105,16 @@ Use guest `poweroff` to end a QEMU session.
 
 ## Backend and cache
 
+The first HTTPS download shows the transferred size and average speed.
+When the server reports a total, the CLI adds a percentage and estimated
+time remaining. It verifies SHA-256 before unpacking, prints the cache
+location and reports a cache hit on reuse. A terminal displays live updates.
+Pipes and CI logs get a plain summary. Set `NO_COLOR=1` to disable color.
+
+Projects pin their platform version and backend checksum. For a 0.2.0
+project, keep the matching CLI or port your code and settings into a fresh
+0.2.1 project. Preserve any persistent data separately.
+
 The first `appliance new` fetches `backend.sha256` and `backend.tar.gz` from
 the matching GitHub release. The cache lives under `$XDG_CACHE_HOME/appliance`
 or `$HOME/.cache/appliance`. Set `APPLIANCE_CACHE_DIR` to use another location.
@@ -121,7 +131,31 @@ archive before creating the project. Cache Rust dependencies and host build
 tools separately. A checksum detects changed bytes. Only use backends from
 publishers you trust because the build runs their code.
 
-[Full CLI guide](https://github.com/NameOfShadow/appliance-rs/blob/v0.2.0/docs/cli.md)
+[Full CLI guide](https://github.com/NameOfShadow/appliance-rs/blob/v0.2.1/docs/cli.md)
+
+## Choose an image format
+
+| Command | Output in `.appliance/` | Additional requirements |
+| --- | --- | --- |
+| `appliance build` or `appliance build --format iso` | `image.iso` | None beyond the image build tools |
+| `appliance build --format ova` | `image.ova` and its intermediate boot ISO | VBoxManage and mke2fs |
+| `appliance build --format both` | `image.iso` and `image.ova` | VBoxManage and mke2fs |
+
+Both formats share one build. The OVA contains the same ISO and a fresh
+data disk. Move an existing `image.ova` before rebuilding it. To keep the
+old OVA and use a new filename, build an ISO and run `appliance export
+candidate.ova`. Export uses the last build without recompiling your project.
+
+```sh
+appliance doctor --format iso --provider qemu
+appliance doctor --format both --provider virtualbox
+appliance build --format both
+```
+
+Choose the doctor command that matches your workflow. `--format` selects
+build checks and `--provider` selects runtime checks. `--build` checks the
+default ISO build. A missing required tool results in `MISSING` and a
+nonzero exit status. `WARN` identifies optional tools or fallback paths.
 
 ## Export ISO and OVA images
 
@@ -135,18 +169,36 @@ appliance export my-app.ova
 
 Use new filenames on a filesystem supporting hard links. ISO export copies
 the last build. OVA export additionally requires VBoxManage (tested with
-VirtualBox 7.2), mke2fs or Nix, and the project backend. It packages the
+VirtualBox 7.2), mke2fs, and the project backend. It packages the
 bootable ISO and a fresh 1 GiB ext4 disk using a temporary powered-off VM
 with your CPU, memory and network settings. Existing VM data stays private.
 
 ## Host requirements
 
-Linux x86_64, Rust 1.88 or newer, Python 3.11 or newer, curl, tar and sha256sum are
-required. Building images also needs GRUB BIOS tools, mtools, cpio and xorriso; with Nix
-installed, the CLI provides image tools automatically. With rustup, `build`
-installs the guest musl target when missing. VirtualBox or QEMU is required
-to run a VM. `doctor` reports missing tools; the CLI does not install system
-packages through sudo.
+Linux x86_64 hosts need Cargo and Rust 1.88+ with the
+`x86_64-unknown-linux-musl` standard library. Keep a C linker (`cc`),
+Bash, Python 3.11+, sha256sum, curl and CA certificates on `PATH` or
+available to the system. Image builds use `grub-mkrescue` or
+`grub2-mkrescue` with GRUB i386-pc modules, xorriso and mtools.
+A VM provider is optional for ISO builds.
+
+On Ubuntu 24.04 and Debian 13, install the host tools with your package
+manager. Run the package command with administrative privileges and the
+rustup command as the developer.
+
+```sh
+apt-get install build-essential python3 curl ca-certificates grub-common grub-pc-bin xorriso mtools e2fsprogs
+rustup target add x86_64-unknown-linux-musl
+```
+
+For QEMU, add `qemu-system-x86`. For VirtualBox and OVA export, install
+VirtualBox separately and check that `VBoxManage` is on `PATH`.
+Disk creation uses `mke2fs` from e2fsprogs.
+
+The CLI looks for host tools on `PATH` first. On NixOS, missing image
+tools can come from `nix-shell`. Set `APPLIANCE_USE_NIX=0` to disable
+this fallback or `APPLIANCE_USE_NIX=1` to opt in on another distribution.
+The CLI never runs a system package manager.
 
 See the [project documentation](https://github.com/NameOfShadow/appliance-rs)
 for SDK examples, offline backends, kernel profiles and release information.
