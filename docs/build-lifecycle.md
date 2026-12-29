@@ -139,18 +139,107 @@ responsibilities of the bundle producer.
 
 ## Guest lifecycle declarations
 
+Format 2 can opt in to guest jobs and reconciliation. The build validates
+references after the root filesystem hook and packs the normalized
+declarations into `/usr/lib/appliance/guest-lifecycle.json`, a root-owned
+image file with mode `0444` and a versioned schema. The build also publishes
+`.appliance/guest-lifecycle.toml` for inspection. Images without lifecycle
+declarations use the existing startup path.
+
 ```toml
+[spec.storage]
+required = true
+devices = ["/dev/vda", "/dev/sda"]
+
+[[spec.commands]]
+name = "seed"
+source = "guest/seed.sh"
+
+[[spec.services]]
+name = "seed"
+program = "/usr/bin/seed"
+policy = "once"
+
 [first_boot]
 version = 1
-jobs = [{ id = "seed-state", service = "seed" }]
+jobs = [{ id = "seed-state", service = "seed", timeout = 20 }]
 
 [reconcile]
 version = 1
-resources = [{ id = "frontend-network", kind = "network", name = "eth0" }]
+resources = [
+  { id = "frontend-network", kind = "network", name = "eth0" },
+  { id = "data-volume", kind = "storage", name = "data" },
+]
 ```
 
-Job and resource IDs are stable and unique within each phase. Reconcile
-resource kinds are `network`, `service`, `storage`, and `identity`.
-The host validates the declaration schema and writes
-`.appliance/guest-lifecycle.toml` for later integration. The declarations
-have no execution semantics in the current guest runtime.
+Name an interface declared by the system spec or legacy rootfs hook. IDs
+are stable and unique within each phase. A first-boot service must have
+policy `once`, a packaged executable under `/bin`, `/usr/bin` or
+`/usr/lib/appliance`, and no service readiness, health or log-file
+options. Dependencies between jobs must point to jobs earlier in the list.
+An application service can depend on a first-boot service with `after`.
+The guest runs jobs with their declared environment, working directory
+and optional UID/GID. Package the job and its dependencies at build time.
+
+### First boot and recovery
+
+Jobs run in order after the guest mounts persistent storage, initializes
+access, completes requested enrollment and passes its migration checks.
+A job has 1–60 seconds to exit, including a default of 30 seconds. A shorter
+service startup timeout also applies. There can be up to 16 jobs and their
+declared timeouts can total up to 120 seconds. PID 1 terminates the job's
+process group when the deadline expires or the program exits. Job programs
+should run synchronously in that group and flush application state before
+returning success.
+
+PID 1 records the attempt before executing the job. A clean exit and process
+group cleanup allow it to publish success under the stable ID in
+`/data/.appliance-lifecycle/`. It skips successful IDs on later boots and
+rejects reuse of an ID for a different service. Give deliberately new job work
+a new ID. If the guest loses power during a job, or the job fails, the
+attempt remains uncertain. Set `retry_safe = true` only for a job designed
+to repeat safely after partial effects. A declared safe retry may run on
+the next boot. For other jobs, inspect and recover the application's state
+before authorizing a retry with `v1 lifecycle retry <id>` on the guest
+control socket, then reboot. The reply acknowledges that the approval was
+recorded. The retry remains pending until boot can start the job.
+
+An unavailable data volume, an uncertain attempt or another job failure
+keeps lifecycle readiness false. PID 1 keeps management services available
+when their prerequisites allow and holds back the application services.
+The signed update health gate can use this readiness result.
+
+### Desired state and reconciliation
+
+Reconciliation is explicit and scoped to declared resources. Each resource
+may supply a `desired` value.
+
+| Kind | Name | Desired values |
+| --- | --- | --- |
+| `network` | Assembled interface | `baked` (default) compares the saved guest configuration with the image. Drift requires operator recovery because a live reload can interrupt access. |
+| `storage` | `data` | `mounted` (default) checks the configured guest data volume. Mounting is part of guest startup. |
+| `service` | Assembled restart service | `enabled` (default), or `disabled`. Apply requests the corresponding supervisor state for this boot. The normal service status reports whether it has converged. Management services and their prerequisites are protected. |
+| `identity` | Assembled guest account | `present` (default), `locked` or `unlocked`. Credential changes require enrollment and persistent storage. Administrator credentials are protected from lifecycle locking. |
+
+Up to 32 resources can be declared. The guest control socket at
+`/run/appliance/control.sock` accepts these version-1 requests from an
+authorized peer.
+
+```text
+v1 lifecycle plan
+v1 lifecycle apply <revision>
+v1 lifecycle retry <job-id>
+```
+
+Each request is one newline-terminated line. Successful replies are
+`OK v1 ` followed by compact JSON and a newline. A plan returns
+`revision` and `entries`. Each entry includes `id`, `kind`, `name`,
+`desired` and an `observed` object containing `status` and `detail`.
+Plans read the guest state without applying changes. Apply requires the
+current revision from the same boot. It returns `revision` and `entries`
+with `id`, `outcome` and `detail` per resource. Inspect every outcome.
+`accepted` indicates a credential change was saved or the supervisor
+accepted a request. `satisfied`, `blocked`, `changed` and `failed`
+describe resources that received no accepted mutation. A failed
+or blocked resource can coexist with successful work on another.
+Generate another plan after applying or when a revision becomes stale.

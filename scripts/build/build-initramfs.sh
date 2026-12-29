@@ -84,6 +84,20 @@ fi
 # Validate final service files even when a project uses a legacy rootfs builder.
 "build/cargo/$TARGET/release/appliance-init" --validate-services "$ROOT/etc/appliance"
 
+# The host CLI supplies normalized declarations; resolve against the final rootfs.
+if [[ -n "${APPLIANCE_GUEST_LIFECYCLE_MANIFEST:-}" ]]; then
+  if [[ -L "$ROOT/usr" || -L "$ROOT/usr/lib" || -L "$ROOT/usr/lib/appliance" ]]; then
+    echo "guest lifecycle manifest requires real directories under /usr/lib/appliance" >&2
+    exit 1
+  fi
+  install -d -m 0755 "$ROOT/usr/lib/appliance"
+  install -m 0444 -T "$APPLIANCE_GUEST_LIFECYCLE_MANIFEST" "$ROOT/usr/lib/appliance/guest-lifecycle.json"
+  "build/cargo/$TARGET/release/appliance-init" --validate-guest-lifecycle "$ROOT"
+elif [[ -e "$ROOT/usr/lib/appliance/guest-lifecycle.json" || -L "$ROOT/usr/lib/appliance/guest-lifecycle.json" ]]; then
+  echo "guest lifecycle manifest path is reserved for appliance build" >&2
+  exit 1
+fi
+
 # Preserve baked defaults for explicit application/config migrations after bind mounts.
 mkdir -p "$ROOT/usr/lib/appliance/defaults"
 cp "$ROOT/etc/appliance/"*.conf "$ROOT/usr/lib/appliance/defaults/"

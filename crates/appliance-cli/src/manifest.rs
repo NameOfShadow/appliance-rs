@@ -137,6 +137,14 @@ struct FirstBoot {
 struct FirstBootJob {
     id: String,
     service: String,
+    #[serde(default = "default_timeout")]
+    timeout: u32,
+    #[serde(default)]
+    retry_safe: bool,
+}
+
+fn default_timeout() -> u32 {
+    30
 }
 
 #[derive(Debug, Deserialize, serde::Serialize)]
@@ -162,6 +170,8 @@ struct Resource {
     id: String,
     kind: ResourceKind,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desired: Option<String>,
 }
 
 fn unique_id<'a>(ids: &mut BTreeSet<&'a str>, id: &'a str) -> Result<()> {
@@ -177,10 +187,18 @@ impl GuestLifecycle {
             if boot.version != 1 {
                 return Err("first_boot.version must be 1".into());
             }
+            if boot.jobs.len() > 16 {
+                return Err("first_boot accepts at most 16 jobs".into());
+            }
             let mut ids = BTreeSet::new();
             let mut services = BTreeSet::new();
             for job in &boot.jobs {
                 unique_id(&mut ids, &job.id)?;
+                if !(1..=60).contains(&job.timeout) {
+                    return Err(
+                        format!("first_boot job {} timeout must be 1–60 seconds", job.id).into(),
+                    );
+                }
                 if !crate::valid_name(&job.service) || !services.insert(&job.service) {
                     return Err(format!(
                         "invalid or repeated first_boot service: {:?}",
@@ -190,9 +208,17 @@ impl GuestLifecycle {
                 }
             }
         }
+        if let Some(boot) = &self.first_boot
+            && boot.jobs.iter().map(|job| job.timeout).sum::<u32>() > 120
+        {
+            return Err("first_boot jobs exceed the 120 second total timeout budget".into());
+        }
         if let Some(config) = &self.reconcile {
             if config.version != 1 {
                 return Err("reconcile.version must be 1".into());
+            }
+            if config.resources.len() > 32 {
+                return Err("reconcile accepts at most 32 resources".into());
             }
             let mut ids = BTreeSet::new();
             let mut resources = BTreeSet::new();
@@ -210,6 +236,31 @@ impl GuestLifecycle {
             }
         }
         Ok(())
+    }
+
+    pub fn stage_guest_manifest(
+        &self,
+        out: &std::path::Path,
+    ) -> Result<Option<std::path::PathBuf>> {
+        #[derive(serde::Serialize)]
+        struct GuestManifest<'a> {
+            version: u32,
+            #[serde(flatten)]
+            declarations: &'a GuestLifecycle,
+        }
+
+        if self.first_boot.is_none() && self.reconcile.is_none() {
+            return Ok(None);
+        }
+        let path = out.join("guest-lifecycle.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&GuestManifest {
+                version: 1,
+                declarations: self,
+            })?,
+        )?;
+        Ok(Some(path))
     }
 
     pub fn write(&self, out: &std::path::Path) -> Result<bool> {
