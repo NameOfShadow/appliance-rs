@@ -23,7 +23,7 @@ fi
 schema="$("$root/init" --validate-installed-coordinator "$config")"
 work="$(mktemp -d -- "$(dirname "$output")/.installed-media.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/coordinator/"{bin,dev,etc/appliance,proc,sys,run,newroot,.appliance-system}
+mkdir -p "$work/coordinator/"{bin,data,dev,etc/appliance,proc,sys,run,newroot,.appliance-system}
 mkdir -p "$work/iso/boot/grub"
 install -m 0755 "$root/init" "$work/coordinator/init"
 install -m 0755 "$root/bin/busybox" "$work/coordinator/bin/busybox"

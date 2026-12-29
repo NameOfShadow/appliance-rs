@@ -6,3 +6,4 @@ pub mod signed_update;
 mod signed_update_tests;
 
 pub mod installed_boot;
+pub mod update_migration;

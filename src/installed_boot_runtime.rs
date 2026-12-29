@@ -25,6 +25,8 @@ const WATCHDOG: &str = "/dev/watchdog0";
 const SEALS: i32 = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 const TRIAL_TIMEOUT: libc::c_int = 180;
 const MARKER: &str = "/data/.appliance-data-schema";
+const DATA_ID: &str = "/data/.appliance-data-id";
+const DATA_FLAGS: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
 type Result<T> = std::result::Result<T, UpdateError>;
 
 #[derive(Deserialize)]
@@ -140,6 +142,9 @@ fn boot() -> Result<()> {
         store.initialize(factory, installation.data_schema)?;
     }
     let store = store(&installation)?;
+    if let Some(identity) = store.guard_data_writes()? {
+        preflight_data(&installation, Some(identity))?;
+    }
     let selection = store.select_for_boot()?;
     if let Some(reason) = selection.fallback {
         eprintln!("appliance-init: installed fallback: {reason:?}");
@@ -319,6 +324,43 @@ fn regular(path: &Path) -> io::Result<File> {
     File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
+fn private_data_marker(path: &str) -> Result<File> {
+    let file = regular(Path::new(path))?;
+    let metadata = file.metadata()?;
+    if metadata.uid() != 0 || metadata.mode() & 0o777 != 0o600 {
+        return Err(UpdateError::Slot(
+            "data markers must be private root-owned files",
+        ));
+    }
+    Ok(file)
+}
+
+fn guard_data_markers(schema: u32, identity: Option<[u8; 32]>) -> Result<()> {
+    guard_marker(private_data_marker(MARKER)?, schema)?;
+    if let Some(identity) = identity
+        && bounded_read(private_data_marker(DATA_ID)?, 32)? != identity
+    {
+        return Err(UpdateError::Incompatible);
+    }
+    Ok(())
+}
+
+fn preflight_data(config: &Installation, identity: Option<[u8; 32]>) -> Result<()> {
+    mount(
+        &config.data_device,
+        "/data",
+        Some("ext4"),
+        DATA_FLAGS | libc::MS_RDONLY,
+        Some("noload"),
+    )?;
+    let checked = guard_data_markers(config.data_schema, identity);
+    // SAFETY: unmount the dedicated read-only preflight mount.
+    if unsafe { libc::umount(c"/data".as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    checked
+}
+
 pub struct Runtime {
     handoff: Handoff,
     watchdog: Option<File>,
@@ -376,32 +418,14 @@ impl Runtime {
 
     pub fn mount_data(&self) -> Result<()> {
         let config = &self.handoff.installation;
-        let guard = || {
-            let file = regular(Path::new(MARKER))?;
-            let metadata = file.metadata()?;
-            if metadata.uid() != 0 || metadata.mode() & 0o777 != 0o600 {
-                return Err(UpdateError::Slot(
-                    "data schema marker must be root-owned 0600",
-                ));
-            }
-            guard_marker(file, config.data_schema)
-        };
-        let flags = libc::MS_NODEV | libc::MS_NOSUID;
-        mount(
-            &config.data_device,
-            "/data",
-            Some("ext4"),
-            flags | libc::MS_RDONLY,
-            Some("noload"),
-        )?;
-        let checked = guard();
-        // SAFETY: unmount the dedicated read-only preflight mount.
-        if unsafe { libc::umount(c"/data".as_ptr()) } != 0 {
-            return Err(io::Error::last_os_error().into());
+        let store = store(config)?;
+        let identity = store.guard_data_writes()?;
+        preflight_data(config, identity)?;
+        if store.guard_data_writes()? != identity {
+            return Err(UpdateError::MigrationRequired);
         }
-        checked?;
-        mount(&config.data_device, "/data", Some("ext4"), flags, None)?;
-        guard()
+        mount(&config.data_device, "/data", Some("ext4"), DATA_FLAGS, None)?;
+        guard_data_markers(config.data_schema, identity)
     }
 
     pub fn check_health(&mut self, storage: bool, lifecycle: bool, services: &[crate::Service]) {

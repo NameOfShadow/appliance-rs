@@ -202,23 +202,40 @@ data or external effects. Installed ABI 1 refuses schema-changing images and
 legacy boot migrations. Stage a release only after checking its lifecycle
 jobs and application behavior against the same-schema write requirement.
 
-A future migration mode needs a separately bounded maintenance transaction.
-The following states describe the handoff contract for that work:
+The offline transaction core takes a versioned plan tied to the exact signed
+manifest and payload, the provisioned installation and data volume, and the
+source and target schemas. It records progress on the protected system volume
+and uses a separate private location for backup data. This is a library for
+trusted maintenance media. The installed control socket and coordinator still
+reject schema changes.
 
 | Durable state | Required transition |
 | --- | --- |
 | Prepared | Stop dependent writers, establish exclusive maintenance, verify source schema and an ordered, versioned plan tied to the exact target digest. Record a deadline per step and per transaction. |
-| Backup verified | Persist a backup outside the data volume with the installation/data identity, source schema, plan digest, payload digest, creation time, backup digest, and a successful disposable restore validation. Publish and sync provenance before changing data. |
-| Authorized | Persist operator consent bound to the exact plan and verified backup before the first irreversible step. An absent, declined or stale authorization leaves the data unchanged. |
+| Backup verified | Copy the offline volume with a byte limit. Sync the backup outside the data volume, re-read it into a disposable image, and check its digest and source-reader validation. Publish the backup digest and creation time alongside the plan and identities before changing data. |
+| Authorized | Record explicit approval for irreversible steps before execution. The approval includes the transaction ID, plan fingerprint and backup provenance. Declining before execution permits the unchanged source to boot. |
 | Executing | Persist step intent before each action and completion after durable validation. After interruption, only replay independently proven idempotent steps. An uncertain step blocks automatic progress. |
-| Target verified | Validate actual target data with the new system's readers before admitting writers, and durably publish target schema and health/completion status. |
+| Target verified | Validate actual target data with readers from the exact signed target. The current coordinator keeps boot blocked here because target slot publication and health handoff still need an adapter. |
 | Restored | Restore from the verified backup in maintenance mode, revalidate identity, contents and the source schema, and durably record restoration before booting a source-schema slot. |
 
-A durable protected migration record must block both slot launches whenever
-the data schema is uncertain. Failed restoration needs trusted offline
-operator recovery. A validated backup restore can discard writes that occurred
-after the backup. Application-specific backups, consent, step execution and
-restoration are outside the current adapter.
+A protected migration journal blocks slot selection and writable data mounts
+until cancellation or a verified restore. After either transition, the
+coordinator also checks the source schema marker and the root-owned, mode-0600
+`.appliance-data-id` file containing the exact 32-byte volume ID as provisioned
+by the maintenance adapter. Recovery restores a whole-volume backup and can
+discard writes made after the backup. An unreadable journal or failed restore
+requires trusted offline recovery.
+
+A production maintenance adapter must fence all writers, including other
+machines with access to the data, before taking the snapshot. It must bind the
+provisioned volume identity, supply a trusted clock, provide source and target
+readers, supervise and reap step processes within the deadlines, and collect
+approval through an authorized local interface. The transaction core checks
+deadlines between I/O operations. Blocked storage operations still require the
+maintenance environment's watchdog. Before enabling schema changes, exercise
+those boundaries and integrate durable signed target slot publication, the
+replay floor and health confirmation. Source-slot fallback is available after
+source restoration succeeds.
 
 ## VM acceptance for the installed adapter
 

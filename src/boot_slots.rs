@@ -136,8 +136,8 @@ pub struct Trial {
 }
 
 pub struct SlotStore {
-    root: PathBuf,
-    policy: TrustPolicy,
+    pub(crate) root: PathBuf,
+    pub(crate) policy: TrustPolicy,
 }
 
 impl SlotStore {
@@ -167,6 +167,13 @@ impl SlotStore {
             Ok(_) => return Err(UpdateError::Slot("slot state is already initialized")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
+        }
+        if crate::update_migration::guard_boot(&self.root, &self.policy.product, data_schema)?
+            .is_some()
+        {
+            return Err(UpdateError::Slot(
+                "migration history requires the original slot store",
+            ));
         }
         self.save(&State {
             format: 1,
@@ -346,7 +353,30 @@ impl SlotStore {
         Ok(file)
     }
 
+    /// Check the migration journal and obtain the expected data-volume identity
+    /// after a transaction. The boot adapter checks it before starting a slot.
+    pub fn guard_data_writes(&self) -> Result<Option<[u8; 32]>, UpdateError> {
+        let _lock = self.lock()?;
+        let state = self.load_slot_state()?;
+        crate::update_migration::guard_boot(&self.root, &state.product, state.data_schema)
+    }
+
+    /// The maintenance transaction holds the exclusive store lock.
+    pub(crate) fn migration_source(&self) -> Result<(u32, Release), UpdateError> {
+        let state = self.load_slot_state()?;
+        if state.pending.is_some() {
+            return Err(UpdateError::Slot("migration requires no pending slot"));
+        }
+        Ok((state.data_schema, state.highest))
+    }
+
     fn load(&self) -> Result<State, UpdateError> {
+        let state = self.load_slot_state()?;
+        crate::update_migration::guard_boot(&self.root, &state.product, state.data_schema)?;
+        Ok(state)
+    }
+
+    fn load_slot_state(&self) -> Result<State, UpdateError> {
         let data = bounded_read(File::open(self.root.join(STATE_FILE))?, MAX_STATE_BYTES)?;
         let state: State = serde_json::from_slice(&data)?;
         state.validate()?;
@@ -365,7 +395,7 @@ impl SlotStore {
         self.replace(STATE_FILE, |mut file| Ok(file.write_all(&data)?))
     }
 
-    fn replace(
+    pub(crate) fn replace(
         &self,
         name: &str,
         write: impl FnOnce(&File) -> Result<(), UpdateError>,
@@ -395,7 +425,15 @@ impl SlotStore {
         result
     }
 
+    pub(crate) fn try_maintenance_lock(&self) -> Result<File, UpdateError> {
+        self.lock_with(libc::LOCK_EX | libc::LOCK_NB)
+    }
+
     fn lock(&self) -> Result<File, UpdateError> {
+        self.lock_with(libc::LOCK_EX)
+    }
+
+    fn lock_with(&self, flags: i32) -> Result<File, UpdateError> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -404,7 +442,7 @@ impl SlotStore {
             .open(self.root.join(".lock"))?;
         loop {
             // SAFETY: file owns the live descriptor for the whole critical section.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
                 return Ok(file);
             }
             let error = io::Error::last_os_error();
