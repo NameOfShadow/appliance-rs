@@ -12,6 +12,7 @@ const SEGMENT_BYTES: u64 = 256 * 1024;
 const SEGMENTS: usize = 3;
 const MEMORY_RECORDS: usize = 512;
 
+#[derive(Default)]
 pub struct Journal {
     disk: Option<Disk>,
     records: VecDeque<Record>,

@@ -329,6 +329,18 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    #[cfg(test)]
+    pub(crate) fn for_control_test(handoff: Handoff) -> Self {
+        Self {
+            handoff,
+            watchdog: None,
+            running_status: serde_json::Value::Null,
+            worker: None,
+            last: None,
+            ready_since: None,
+        }
+    }
+
     pub fn from_receipt(fd: i32) -> Result<Self> {
         let handoff = receive(fd)?;
         let store = store(&handoff.installation)?;

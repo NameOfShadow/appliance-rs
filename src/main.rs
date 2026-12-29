@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use access::runtime_permissions::Operation;
 use appliance_sdk::{
     ServiceConfig, ServiceOptions, ServicePolicy, StorageConfig, StoragePolicy, dependency_layers,
 };
@@ -25,6 +26,9 @@ mod metrics;
 mod network;
 mod power;
 mod supervision;
+
+#[cfg(test)]
+mod runtime_permissions_socket_tests;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -582,7 +586,6 @@ fn process_service_control(
     installed: Option<&mut installed_boot_runtime::Runtime>,
 ) {
     use access::Permission;
-    use appliance_sdk::observe::{JournalFilter, MAX_RECORDS, Severity, valid_service};
     use std::io::{Read, Write};
     let mut installed = installed;
     for _ in 0..8 {
@@ -609,7 +612,6 @@ fn process_service_control(
             let _ = stream.write_all(b"ERR access denied\n");
             continue;
         }
-        let administrator = matches!(permission, Permission::Root | Permission::Administrator);
         let mut buffer = access::Request(
             [0; appliance_sdk::access::PASSWORD_HEADER.len()
                 + 2
@@ -638,6 +640,11 @@ fn process_service_control(
             continue;
         };
         if &bytes[..=end] == appliance_sdk::access::PASSWORD_HEADER {
+            if !Operation::Password.allowed_by_role(permission) {
+                let _ = stream
+                    .write_all(b"ERR password change requires an active enrolled login account\n");
+                continue;
+            }
             let result = access
                 .as_mut()
                 .ok_or_else(|| std::io::Error::other("guest access unavailable"))
@@ -656,143 +663,114 @@ fn process_service_control(
             }
             continue;
         }
-        let Ok(request) = std::str::from_utf8(&bytes[..end]) else {
-            let _ = stream.write_all(b"ERR invalid request\n");
-            continue;
-        };
-        let fields: Vec<_> = request.split_whitespace().collect();
-        if let ["v1", "update", fields @ ..] = fields.as_slice() {
-            if administrator {
-                let result = installed
-                    .as_deref_mut()
-                    .ok_or(appliance_init::signed_update::UpdateError::Slot(
-                        "installed boot is required",
-                    ))
-                    .and_then(|runtime| runtime.control(fields));
-                match result {
-                    Ok(reply) => {
-                        let _ = stream.write_all(reply.as_bytes());
-                    }
-                    Err(error) => {
-                        let _ = writeln!(stream, "ERR {error}");
-                    }
-                }
-            } else {
-                let _ = stream.write_all(b"ERR access denied\n");
-            }
+        if length != end + 1 {
+            let _ = stream.write_all(b"ERR extra data after request\n");
             continue;
         }
-        if let ["v1", "lifecycle", fields @ ..] = fields.as_slice() {
-            if administrator {
-                match lifecycle.control(fields, services, access, journal) {
-                    Ok(reply) => {
-                        let _ = stream.write_all(reply.as_bytes());
-                    }
-                    Err(error) => {
-                        let _ = writeln!(stream, "ERR {error}");
-                    }
-                }
-            } else {
-                let _ = stream.write_all(b"ERR access denied\n");
-            }
-            continue;
-        }
-        if fields.first() == Some(&"v1") {
-            let response = match (access.as_mut(), fields.as_slice()) {
-                (Some(access), ["v1", "whoami"]) => Ok(access.caller(uid)),
-                (_, ["v1", "poweroff"]) if administrator => {
-                    SHUTDOWN.store(1, Ordering::SeqCst);
-                    Ok("OK v1 accepted\n".into())
-                }
-                (Some(access), ["v1", "account", action, name]) if administrator => match *action {
-                    "status" => access.status(name),
-                    "lock" | "unlock" => access
-                        .set_locked(name, *action == "lock")
-                        .and_then(|()| access.status(name)),
-                    _ => Err(std::io::Error::other("unknown account operation")),
-                },
-                (_, ["v1", "journal", name, level, since, limit]) if administrator => {
-                    let error = || std::io::Error::other("invalid journal filter");
-                    let query = || -> std::io::Result<_> {
-                        let filter = JournalFilter {
-                            service: (*name != "~").then(|| (*name).to_owned()),
-                            minimum_severity: if *level == "-" {
-                                None
-                            } else {
-                                Some(Severity::parse(level).ok_or_else(error)?)
-                            },
-                            since_ms: if *since == "-" {
-                                None
-                            } else {
-                                Some(since.parse().map_err(|_| error())?)
-                            },
-                            limit: limit.parse().map_err(|_| error())?,
-                        };
-                        if !filter.service.as_deref().is_none_or(valid_service)
-                            || !(1..=MAX_RECORDS).contains(&filter.limit)
-                        {
-                            return Err(error());
-                        }
-                        journal.query(&filter)
-                    };
-                    query()
-                }
-                (_, ["v1", "metrics", "system"]) if administrator => Ok(metrics::system()),
-                (_, ["v1", "metrics", "service", name]) if administrator => services
-                    .iter()
-                    .find(|service| service.name == *name)
-                    .map(metrics::service)
-                    .ok_or_else(|| std::io::Error::other("unknown service")),
-                _ => Err(std::io::Error::other("access denied or unknown operation")),
-            };
-            match response {
-                Ok(reply) => {
-                    let _ = stream.write_all(reply.as_bytes());
-                }
-                Err(error) => {
-                    let _ = writeln!(stream, "ERR {error}");
-                }
-            }
-            continue;
-        }
-        if fields.len() != 2 {
-            let _ = stream.write_all(b"ERR expected action and service\n");
-            continue;
-        }
-        if !administrator
-            || (permission != Permission::Root
-                && matches!(fields[1], "console" | "network" | "@guest-exec")
-                && fields[0] != "status")
-        {
-            let _ = stream.write_all(b"ERR access denied\n");
-            continue;
-        }
-        let Some(service) = services.iter_mut().find(|s| s.name == fields[1]) else {
-            let _ = stream.write_all(b"ERR unknown service\n");
-            continue;
-        };
-        match fields[0] {
-            "status" => {
-                let _ = writeln!(
-                    stream,
-                    "OK {} {} {}",
-                    service.name,
-                    service.pid().unwrap_or(0),
-                    service.legacy_status()
+        let result = std::str::from_utf8(&bytes[..end])
+            .map_err(|_| std::io::Error::other("invalid request"))
+            .and_then(Operation::parse)
+            .and_then(|operation| {
+                let allowed = access.as_ref().map_or_else(
+                    || operation.allowed_by_role(permission),
+                    |access| access.allows(uid, &operation),
                 );
+                if !allowed {
+                    return Err(std::io::Error::other("access denied"));
+                }
+                dispatch_control(
+                    operation,
+                    uid,
+                    services,
+                    access,
+                    journal,
+                    lifecycle,
+                    installed.as_deref_mut(),
+                )
+            });
+        match result {
+            Ok(reply) => {
+                let _ = stream.write_all(reply.as_bytes());
             }
-            action @ ("start" | "stop" | "restart") => {
-                let accepted = service.request(action, journal);
-                let _ = stream.write_all(if accepted {
-                    b"OK accepted\n"
-                } else {
-                    b"OK already running\n"
-                });
-            }
-            _ => {
-                let _ = stream.write_all(b"ERR unknown action\n");
+            Err(error) => {
+                let _ = writeln!(stream, "ERR {error}");
             }
         }
+    }
+}
+
+fn dispatch_control(
+    operation: Operation<'_>,
+    uid: u32,
+    services: &mut [Service],
+    access: &mut Option<access::Access>,
+    journal: &mut journal::Journal,
+    lifecycle: &guest_lifecycle_runtime::Lifecycle,
+    installed: Option<&mut installed_boot_runtime::Runtime>,
+) -> std::io::Result<String> {
+    use Operation::*;
+    use std::io::Error;
+
+    let unavailable = || Error::other("guest access unavailable");
+    let unknown_service = || Error::other("unknown service");
+    let update = |args: &[&str]| {
+        installed
+            .ok_or_else(|| Error::other("installed boot is required"))?
+            .control(args)
+            .map_err(Error::other)
+    };
+    match operation {
+        Whoami => Ok(access.as_ref().ok_or_else(unavailable)?.caller(uid)),
+        AccountStatus(name) => access.as_ref().ok_or_else(unavailable)?.status(name),
+        AccountLock(name, locked) => {
+            let access = access.as_mut().ok_or_else(unavailable)?;
+            access.set_locked(name, locked)?;
+            access.status(name)
+        }
+        Poweroff => {
+            SHUTDOWN.store(1, Ordering::SeqCst);
+            Ok("OK v1 accepted\n".into())
+        }
+        Journal(filter) => journal.query(&filter),
+        SystemMetrics => Ok(metrics::system()),
+        ServiceMetrics(name) => services
+            .iter()
+            .find(|service| service.name == name)
+            .map(metrics::service)
+            .ok_or_else(unknown_service),
+        ServiceStatus(name) => {
+            let service = services
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or_else(unknown_service)?;
+            Ok(format!(
+                "OK {} {} {}\n",
+                service.name,
+                service.pid().unwrap_or(0),
+                service.legacy_status()
+            ))
+        }
+        ServiceControl(action, name) => {
+            let service = services
+                .iter_mut()
+                .find(|s| s.name == name)
+                .ok_or_else(unknown_service)?;
+            if service.request(action.as_str(), journal) {
+                Ok("OK accepted\n".into())
+            } else {
+                Ok("OK already running\n".into())
+            }
+        }
+        LifecyclePlan => lifecycle.control(&["plan"], services, access, journal),
+        LifecycleApply(revision) => {
+            lifecycle.control(&["apply", revision], services, access, journal)
+        }
+        LifecycleRetry(id) => lifecycle.control(&["retry", id], services, access, journal),
+        UpdateStatus => update(&["status"]),
+        UpdateStage(bundle) => update(&["stage", bundle]),
+        UpdateArm => update(&["arm"]),
+        UpdateDiscard => update(&["discard"]),
+        Password => Err(Error::other("password rotation requires a binary frame")),
     }
 }
 

@@ -1,3 +1,9 @@
+#[path = "runtime_permissions.rs"]
+pub mod runtime_permissions;
+
+pub use runtime_permissions::Permission;
+use runtime_permissions::{Operation, Policy};
+
 use appliance_sdk::{AccountRole, AccountSpec, IdentitySpec, identity::valid_account_name};
 use std::{
     collections::BTreeMap,
@@ -33,14 +39,7 @@ pub struct Access {
     credentials: BTreeMap<String, Credential>,
     persisted: Option<PathBuf>,
     next_rotation: Option<Instant>,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum Permission {
-    Root,
-    Administrator,
-    User,
-    Denied,
+    policy: Policy,
 }
 
 pub fn identity(default_hostname: &str) -> io::Result<IdentitySpec> {
@@ -102,11 +101,16 @@ impl Access {
             },
             None => BTreeMap::new(),
         };
+        let policy = Policy::load(&identity).unwrap_or_else(|error| {
+            eprintln!("appliance-init: runtime permission grants disabled: {error}");
+            Policy::default()
+        });
         let access = Self {
             identity,
             credentials,
             persisted,
             next_rotation: None,
+            policy,
         };
         access.write_accounts()?;
         access.save()?;
@@ -269,17 +273,32 @@ impl Access {
             return Permission::Denied;
         };
         if account.role == AccountRole::Service {
-            return Permission::User;
+            return Permission::Service;
         }
         match self.credentials.get(&account.name) {
             Some(credential) if !credential.locked => {
                 if account.role == AccountRole::Administrator {
                     Permission::Administrator
                 } else {
-                    Permission::User
+                    Permission::Login
                 }
             }
             _ => Permission::Denied,
+        }
+    }
+
+    pub fn allows(&self, uid: u32, operation: &Operation<'_>) -> bool {
+        self.policy.allows(uid, self.permission(uid), operation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_control_test(identity: IdentitySpec, policy: &[u8]) -> Self {
+        Self {
+            policy: Policy::parse(policy, &identity).unwrap(),
+            identity,
+            credentials: BTreeMap::new(),
+            persisted: None,
+            next_rotation: None,
         }
     }
 
@@ -890,6 +909,7 @@ mod tests {
             credentials: BTreeMap::from([("admin".into(), credential)]),
             persisted: Some(PathBuf::from("/unused-by-last-admin-test")),
             next_rotation: None,
+            policy: Policy::default(),
         }
     }
 
@@ -930,6 +950,33 @@ mod tests {
                 .contains("last")
         );
         assert!(access.permission(1000) == Permission::Administrator);
+    }
+
+    #[test]
+    fn a_login_grant_requires_an_active_enrolled_credential() {
+        let mut access = fixture();
+        access
+            .identity
+            .accounts
+            .push(AccountSpec::new("reader", 1100, 1100, AccountRole::Login));
+        access.policy = Policy::parse(
+            br#"{"version":1,"subjects":[{"account":"reader","uid":1100,"grants":[{"operation":"system-metrics"}]}]}"#,
+            &access.identity,
+        )
+        .unwrap();
+        let metrics = Operation::parse("v1 metrics system").unwrap();
+        assert!(!access.allows(1100, &metrics));
+        let hash = access.credentials["admin"].hash.clone();
+        access.credentials.insert(
+            "reader".into(),
+            Credential {
+                hash,
+                locked: false,
+            },
+        );
+        assert!(access.allows(1100, &metrics));
+        access.credentials.get_mut("reader").unwrap().locked = true;
+        assert!(!access.allows(1100, &metrics));
     }
 
     #[test]
