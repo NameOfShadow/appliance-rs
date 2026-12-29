@@ -209,7 +209,8 @@ fn boot() -> Result<()> {
             .exec();
         Err(error.into())
     })();
-    if trial && result.is_err() {
+    if trial && let Err(error) = &result {
+        eprintln!("appliance-init: installed trial startup failed: {error}");
         reboot();
     }
     result
@@ -257,13 +258,27 @@ fn guard_migrations(root: &Path) -> Result<()> {
 }
 
 fn start_watchdog() -> Result<File> {
-    let identity = fs::read_to_string("/sys/class/watchdog/watchdog0/identity")?;
-    if identity.trim() != "Software Watchdog" {
+    // Linux struct watchdog_info, returned even without CONFIG_WATCHDOG_SYSFS.
+    #[repr(C)]
+    #[derive(Default)]
+    struct WatchdogInfo {
+        options: u32,
+        firmware_version: u32,
+        identity: [u8; 32],
+    }
+
+    let watchdog = OpenOptions::new().write(true).open(WATCHDOG)?;
+    let mut support = WatchdogInfo::default();
+    // Linux x86_64 WDIOC_GETSUPPORT = _IOR('W', 0, struct watchdog_info).
+    // SAFETY: watchdog is open and support is a writable watchdog_info.
+    if unsafe { libc::ioctl(watchdog.as_raw_fd(), 0x80285700_u32 as _, &mut support) } < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if !support.identity.starts_with(b"Software Watchdog\0") {
         return Err(UpdateError::Slot(
             "installed ABI 1 requires the trusted software watchdog",
         ));
     }
-    let watchdog = OpenOptions::new().write(true).open(WATCHDOG)?;
     let mut seconds = TRIAL_TIMEOUT;
     // Linux x86_64 WDIOC_SETTIMEOUT = _IOWR('W', 6, int).
     // SAFETY: watchdog is open and seconds is a writable int.
