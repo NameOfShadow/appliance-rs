@@ -87,7 +87,7 @@ pub struct Manifest {
     sha256: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustPolicy {
     pub product: Product,

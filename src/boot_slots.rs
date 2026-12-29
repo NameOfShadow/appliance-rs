@@ -59,6 +59,8 @@ struct Image {
 struct Pending {
     phase: Phase,
     image: Image,
+    #[serde(default)]
+    attempt: Option<[u8; 32]>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -99,7 +101,7 @@ impl State {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct Status {
     pub known_good: Slot,
     pub data_schema: u32,
@@ -130,6 +132,7 @@ pub struct Trial {
     slot: Slot,
     release: Release,
     product: Product,
+    attempt: [u8; 32],
 }
 
 pub struct SlotStore {
@@ -217,6 +220,7 @@ impl SlotStore {
         state.highest = manifest.spec.release.clone();
         state.pending = Some(Pending {
             phase: Phase::Staged,
+            attempt: None,
             image: Image {
                 slot,
                 release: state.highest.clone(),
@@ -254,11 +258,15 @@ impl SlotStore {
                 let slot = pending.image.slot;
                 match self.open_image(&pending.image) {
                     Ok(image) => {
+                        let mut attempt = [0; 32];
+                        File::open("/dev/urandom")?.read_exact(&mut attempt)?;
                         pending.phase = Phase::Attempted;
+                        pending.attempt = Some(attempt);
                         let trial = Trial {
                             slot,
                             release: pending.image.release.clone(),
                             product: state.product.clone(),
+                            attempt,
                         };
                         self.save(&state)?;
                         return Ok(BootSelection {
@@ -295,21 +303,37 @@ impl SlotStore {
     pub fn confirm_healthy(&self, running: Slot, trial: &Trial) -> Result<(), UpdateError> {
         let _lock = self.lock()?;
         let mut state = self.load()?;
-        let pending = state
-            .pending
-            .take()
-            .filter(|pending| {
-                pending.phase == Phase::Attempted
-                    && pending.image.slot == running
-                    && trial.slot == running
-                    && pending.image.release == trial.release
-                    && state.product == trial.product
-            })
-            .ok_or(UpdateError::Slot(
-                "confirmation does not match the attempted boot",
-            ))?;
+        validate_attempt(&state, running, trial)?;
+        let pending = state.pending.take().expect("validated attempt");
         state.good = Some(pending.image);
         self.save(&state)
+    }
+
+    pub fn validate_running(
+        &self,
+        running: Slot,
+        trial: Option<&Trial>,
+        data_schema: u32,
+    ) -> Result<(), UpdateError> {
+        let _lock = self.lock()?;
+        let state = self.load()?;
+        if state.data_schema != data_schema {
+            return Err(UpdateError::MigrationRequired);
+        }
+        if let Some(trial) = trial {
+            validate_attempt(&state, running, trial)
+        } else if running == state.good_slot()
+            && !state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.phase == Phase::Attempted)
+        {
+            Ok(())
+        } else {
+            Err(UpdateError::Slot(
+                "running slot does not match durable state",
+            ))
+        }
     }
 
     fn open_image(&self, image: &Image) -> Result<File, UpdateError> {
@@ -397,4 +421,21 @@ fn staged(state: &mut State) -> Result<&mut Pending, UpdateError> {
         .as_mut()
         .filter(|pending| pending.phase == Phase::Staged)
         .ok_or(UpdateError::Slot("no staged update"))
+}
+
+fn validate_attempt(state: &State, running: Slot, trial: &Trial) -> Result<(), UpdateError> {
+    if state.pending.as_ref().is_some_and(|pending| {
+        pending.phase == Phase::Attempted
+            && pending.image.slot == running
+            && trial.slot == running
+            && pending.image.release == trial.release
+            && state.product == trial.product
+            && pending.attempt == Some(trial.attempt)
+    }) {
+        Ok(())
+    } else {
+        Err(UpdateError::Slot(
+            "receipt does not match the attempted boot",
+        ))
+    }
 }

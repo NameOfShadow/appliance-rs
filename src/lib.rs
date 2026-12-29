@@ -4,3 +4,5 @@ pub mod signed_update;
 
 #[cfg(test)]
 mod signed_update_tests;
+
+pub mod installed_boot;
