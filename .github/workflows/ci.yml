@@ -43,4 +43,6 @@ jobs:
         run: |
           rustup show active-toolchain
           ./scripts/dev/check.sh
+          # cargo-deny resolves dependencies for all targets, not just the build host.
+          cargo fetch --locked
           cargo deny --workspace --all-features --locked --offline check sources
