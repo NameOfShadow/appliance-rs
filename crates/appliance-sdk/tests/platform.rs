@@ -252,3 +252,35 @@ fn journal_wire_keeps_newlines_and_unicode_in_a_single_record() {
     );
     assert!(Record::decode("42 warn stderr worker xx").is_err());
 }
+
+#[test]
+fn generated_configs_refuse_linked_files_and_allow_rebuilds() -> std::io::Result<()> {
+    use appliance_sdk::ApplianceSpec;
+    use std::{fs, os::unix::fs::symlink};
+
+    let id = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    let directory = std::env::temp_dir().join(format!("sdk-config-{}", id.trim()));
+    fs::create_dir(&directory)?;
+    let root = directory.join("rootfs");
+    let spec = ApplianceSpec::new("test");
+    spec.write_rootfs(&root)?;
+    spec.write_rootfs(&root)?;
+    let sentinel = directory.join("sentinel");
+    fs::write(&sentinel, "unchanged")?;
+    for name in [
+        "etc/hostname",
+        "etc/appliance/identity.conf",
+        "etc/appliance/services.conf",
+    ] {
+        let path = root.join(name);
+        fs::remove_file(&path)?;
+        symlink(&sentinel, &path)?;
+        assert!(spec.write_rootfs(&root).is_err());
+        fs::remove_file(&path)?;
+        fs::hard_link(&sentinel, &path)?;
+        assert!(spec.write_rootfs(&root).is_err());
+        fs::remove_file(&path)?;
+        assert_eq!(fs::read_to_string(&sentinel)?, "unchanged");
+    }
+    fs::remove_dir_all(directory)
+}

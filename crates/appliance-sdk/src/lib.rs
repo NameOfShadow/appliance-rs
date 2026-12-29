@@ -16,7 +16,7 @@ use std::{
     error::Error,
     fmt, fs,
     net::Ipv4Addr,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     str::FromStr,
 };
@@ -1350,6 +1350,8 @@ impl ApplianceSpec {
 
     /// Writes the generated files into an existing or newly created
     /// `/etc/appliance` directory. The supplied path is the directory itself.
+    /// Use an exclusively controlled directory. Generated files must be regular
+    /// files without additional hard links.
     pub fn write_configs_to(&self, directory: impl AsRef<Path>) -> std::io::Result<()> {
         let bundle = self
             .render_configs()
@@ -1358,6 +1360,8 @@ impl ApplianceSpec {
     }
 
     /// Generates appliance configs and installs declared files under a rootfs.
+    /// Use an exclusively controlled rootfs. Generated config destinations
+    /// must be regular files without additional hard links.
     pub fn write_rootfs(&self, rootfs: impl AsRef<Path>) -> std::io::Result<()> {
         let bundle = self
             .render_configs()
@@ -1380,13 +1384,13 @@ impl ApplianceSpec {
         let identity = self.identity.clone().unwrap_or_else(|| {
             IdentitySpec::new("Appliance OS", env!("CARGO_PKG_VERSION"), &self.name)
         });
-        fs::write(
+        write_generated(
             rootfs.join("etc/hostname"),
             format!("{}\n", identity.hostname),
         )?;
         let config = rootfs.join("etc/appliance");
         write_config_bundle(&config, bundle)?;
-        fs::write(
+        write_generated(
             config.join("identity.conf"),
             identity.render().map_err(std::io::Error::other)?,
         )?;
@@ -1398,7 +1402,7 @@ impl ApplianceSpec {
                     .map(|(uid, gid)| format!("{uid} {gid} {}\n", file.destination().display()))
             })
             .collect::<String>();
-        fs::write(config.join("ownership.conf"), ownership)?;
+        write_generated(config.join("ownership.conf"), ownership)?;
         for file in &self.files {
             let relative = file
                 .destination()
@@ -1428,17 +1432,42 @@ pub struct ConfigBundle {
     pub migrations: String,
 }
 
+// As with rootfs_directory, the caller owns the staging tree throughout the build.
+fn write_generated(path: PathBuf, contents: String) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.nlink() == 1 => {
+            let file = fs::OpenOptions::new().write(true).open(&path)?;
+            let opened = file.metadata()?;
+            if opened.dev() != meta.dev() || opened.ino() != meta.ino() || opened.nlink() != 1 {
+                return Err(std::io::Error::other("generated file changed during build"));
+            }
+            file.set_len(0)?;
+            file
+        }
+        Ok(_) => {
+            return Err(std::io::Error::other(format!(
+                "expected a regular config file with a single link: {}",
+                path.display()
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::File::create_new(path)?,
+        Err(error) => return Err(error),
+    };
+    file.write_all(contents.as_bytes())
+}
+
 fn write_config_bundle(directory: &Path, bundle: ConfigBundle) -> std::io::Result<()> {
     fs::create_dir_all(directory)?;
-    fs::write(directory.join("network.conf"), bundle.network)?;
-    fs::write(directory.join("services.conf"), bundle.services)?;
-    fs::write(
+    write_generated(directory.join("network.conf"), bundle.network)?;
+    write_generated(directory.join("services.conf"), bundle.services)?;
+    write_generated(
         directory.join("service-options.conf"),
         bundle.service_options,
     )?;
-    fs::write(directory.join("storage.conf"), bundle.storage)?;
-    fs::write(directory.join("persistent.conf"), bundle.persistent)?;
-    fs::write(directory.join("migrations.conf"), bundle.migrations)?;
+    write_generated(directory.join("storage.conf"), bundle.storage)?;
+    write_generated(directory.join("persistent.conf"), bundle.persistent)?;
+    write_generated(directory.join("migrations.conf"), bundle.migrations)?;
     Ok(())
 }
 
