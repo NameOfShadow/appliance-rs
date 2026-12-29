@@ -77,7 +77,9 @@ on the host.
 
 Use `appliance new` in a terminal to enter a project name. Press Enter to
 use `my-appliance`. For scripts, supply a name and directory explicitly or
-use `--non-interactive` to accept defaults.
+use `--non-interactive` to accept defaults. New projects include a root
+[AGENTS.md](https://agents.md/) with layout, build, test and guest access
+guidance. You can edit it with your project conventions.
 
 ```sh
 appliance new --name lab-router --directory lab-router --template router --sdk rust --non-interactive

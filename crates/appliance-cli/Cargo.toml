@@ -10,7 +10,7 @@ rust-version = "1.88"
 readme = "README.md"
 keywords = ["appliance", "linux", "cli", "virtualization"]
 categories = ["command-line-utilities", "development-tools"]
-include = ["src/*.rs", "src/backend_archive.py", "src/default-registry.txt", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+include = ["src/*.rs", "src/backend_archive.py", "src/default-registry.txt", "src/project-agents.md", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [dependencies]
 libc = "0.2.178"

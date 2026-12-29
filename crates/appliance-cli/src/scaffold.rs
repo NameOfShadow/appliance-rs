@@ -149,6 +149,7 @@ pub fn create(args: &[String]) -> Result<()> {
         "target = \"x86_64-unknown-linux-musl\"\nkernel = \"auto\"\nprofile = \"{profile}\"\nmemory = \"256\"\ncpus = \"2\"\nadapters = \"{adapters}\"\ncommand-set = \"standard\"\n"
     ));
     files.extend([
+        ("AGENTS.md", project_guidance(typed)),
         ("Cargo.toml", cargo),
         ("appliance.toml", manifest),
         (".gitignore", "/target/\n/.appliance/\n".to_owned()),
@@ -180,6 +181,28 @@ pub fn create(args: &[String]) -> Result<()> {
     ui::line("Next", "appliance doctor --build");
     ui::line("Next", "appliance build");
     Ok(())
+}
+
+fn project_guidance(typed: bool) -> String {
+    let layout = if typed {
+        r#"- Edit `system.rs` to declare networking, storage, files, commands and services
+  with the Rust SDK. This host build spec runs during planning and installation.
+  Keep it deterministic and send diagnostics to stderr so stdout carries the plan.
+- Use `appliance add command NAME` or `appliance add service NAME` to create
+  `commands/NAME.rs` or `services/NAME.rs`. With `--layout module`, the entry point
+  is `NAME/main.rs` inside the corresponding directory. Add the printed
+  `[[bin]]` target to `Cargo.toml` and register it with `CommandSpec::rust_binary`
+  in `system.rs`. For a supervised startup service, also register a `ServiceSpec`.
+- Create `assets/` as needed and declare any files to install in the spec."#
+    } else {
+        r#"- Edit `src/bin/build-spec.rs` to describe the guest filesystem and runtime.
+  The host runs the binary named by `builder` in `appliance.toml`.
+- Add guest Cargo binaries under `src/bin/` or declare explicit targets in
+  `Cargo.toml`. List the guest targets in the comma-separated `binaries` setting
+  and register commands and services in the build spec. This layout includes
+  `appliance-hello` and `assets/banner.txt` as examples."#
+    };
+    include_str!("project-agents.md").replace("{{layout}}", layout)
 }
 
 pub fn add(project: &Project, args: &[String]) -> Result<()> {

@@ -55,7 +55,18 @@ fn templates_are_standalone_and_existing_files_are_preserved() {
                 .unwrap()
                 .contains("[workspace]")
         );
+        let guidance = project.join("AGENTS.md");
+        let text = fs::read_to_string(&guidance).unwrap();
+        assert!(text.contains("https://agents.md/"));
+        assert!(text.contains("`system.rs`"));
+        assert!(text.contains("`cargo test`"));
+        assert!(!text.contains("{{layout}}"));
+        fs::write(&guidance, "# Project-specific guidance\n").unwrap();
         assert!(!cli(&root, &["new", template]).status.success());
+        assert_eq!(
+            fs::read_to_string(guidance).unwrap(),
+            "# Project-specific guidance\n"
+        );
         assert_eq!(
             manifest,
             fs::read_to_string(project.join("appliance.toml")).unwrap()
@@ -63,6 +74,38 @@ fn templates_are_standalone_and_existing_files_are_preserved() {
     }
     assert!(!cli(&root, &["new", "../bad"]).status.success());
 }
+#[test]
+fn legacy_project_guidance_matches_its_layout() {
+    let root = Folder::new();
+    let backend = root.0.join("backend");
+    fs::create_dir_all(backend.join("scripts/build")).unwrap();
+    fs::write(backend.join("scripts/build/build-initramfs.sh"), "").unwrap();
+    fs::write(backend.join("BACKEND_VERSION"), env!("CARGO_PKG_VERSION")).unwrap();
+    let examples = backend.join("examples/user-appliance/src/bin");
+    fs::create_dir_all(&examples).unwrap();
+    for file in ["build-spec.rs", "appliance-hello.rs"] {
+        fs::write(examples.join(file), "fn main() {}\n").unwrap();
+    }
+
+    let out = Command::new(env!("CARGO_BIN_EXE_appliance"))
+        .current_dir(&root.0)
+        .env("APPLIANCE_BACKEND", &backend)
+        .args(["new", "legacy"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let project = root.0.join("legacy");
+    let guidance = fs::read_to_string(project.join("AGENTS.md")).unwrap();
+    assert!(guidance.contains("`src/bin/build-spec.rs`"));
+    assert!(guidance.contains("`binaries`"));
+    assert!(!guidance.contains("`system.rs`"));
+    assert!(!guidance.contains("appliance add"));
+}
+
 #[test]
 fn incompatible_manifests_fail_before_building() {
     let root = Folder::new();
@@ -604,6 +647,7 @@ fn typed_project_scaffolds_components_without_editing_registrations() {
         [
             ".appliance",
             ".gitignore",
+            "AGENTS.md",
             "Cargo.toml",
             "appliance.toml",
             "system.rs"
