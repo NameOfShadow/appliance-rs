@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Download checksum-pinned upstream sources into build/ (no Git changes)."""
+import argparse
 import hashlib
 import json
 import subprocess
@@ -17,7 +18,13 @@ def sha256(path):
 def main():
     build = ROOT / "build"
     build.mkdir(exist_ok=True)
-    for source in json.loads((ROOT / "config/sources.json").read_text()):
+    sources = json.loads((ROOT / "config/sources.json").read_text())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", nargs="?", choices=[item["directory"] for item in sources])
+    args = parser.parse_args()
+    for source in sources:
+        if args.directory and source["directory"] != args.directory:
+            continue
         archive = build / source["archive"]
         if not archive.is_file():
             partial = archive.with_suffix(archive.suffix + ".part")

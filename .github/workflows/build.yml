@@ -10,18 +10,88 @@ on:
 permissions:
   contents: read
 
+env:
+  APPLIANCE_KERNEL_LLVM: '0'
+  BUSYBOX_CROSS_COMPILE: ''
+  BUSYBOX_CC: musl-gcc
+  JOBS: '2'
+  CARGO_TERM_COLOR: always
+
 jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned quality tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/quality-tools"
+          "$RUNNER_TEMP/quality-tools/bin/pip" --isolated install --index-url https://pypi.org/simple \
+            --require-hashes --only-binary=:all: --no-deps -r scripts/dev/lint-requirements.txt
+          cd "$RUNNER_TEMP/quality-tools/bin"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          echo '023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  actionlint.tar.gz' | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            -o cargo-deny.tar.gz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.18.9/cargo-deny-0.18.9-x86_64-unknown-linux-musl.tar.gz
+          echo '491d04e4c05d7c92582e3d40ec94126c52472a546326a6d29473a5a4e73babd2  cargo-deny.tar.gz' | sha256sum --check
+          tar -xzf cargo-deny.tar.gz --strip-components=1 cargo-deny-0.18.9-x86_64-unknown-linux-musl/cargo-deny
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Lint shell scripts, Python and workflows
+        run: ./scripts/dev/lint.sh
+      - name: Check the pinned toolchain and tag
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          rustup show active-toolchain
+          if [[ -n "$RELEASE_TAG" ]]; then
+            python3 tools/check-version.py --tag "$RELEASE_TAG"
+          fi
+      - name: Check Rust and Python and verify the crate installation
+        run: |
+          ./scripts/dev/check.sh
+          cargo deny --workspace --all-features --locked --offline check sources
+          ./scripts/dev/check-cargo-install.sh
+
+  kernels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [minimal, network, firewall, storage]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kernel tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential \
+            flex bison bc libelf-dev libssl-dev python3 curl xz-utils
+      - name: Build and record the profile
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: python3 tools/ci-kernels.py build "$PROFILE" "$RUNNER_TEMP/kernel"
+      - name: Upload this profile's verified inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-kernel-${{ matrix.profile }}
+          path: ${{ runner.temp }}/kernel/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
   linux:
+    needs: [quality, kernels]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      APPLIANCE_KERNEL_LLVM: '0'
-      BUSYBOX_CROSS_COMPILE: ''
-      BUSYBOX_CC: musl-gcc
-      JOBS: '2'
-      CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install build and VM tools
@@ -34,20 +104,26 @@ jobs:
         run: |
           rustup show active-toolchain
           rustup component add rust-docs
+      - name: Download profiles from this workflow run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-kernel-*
+          path: ${{ runner.temp }}/release-kernels
+          digest-mismatch: error
       - name: Build, package and boot the release
         id: package
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
         run: |
+          args=(--ci-kernels "$RUNNER_TEMP/release-kernels")
           if [[ -n "$RELEASE_TAG" ]]; then
-            ./scripts/build/release.sh --tag "$RELEASE_TAG"
-          else
-            ./scripts/build/release.sh
+            args+=(--tag "$RELEASE_TAG")
           fi
+          ./scripts/build/release.sh "${args[@]}"
           version=$(python3 tools/check-version.py)
           echo "asset-path=dist/releases/$version/" >> "$GITHUB_OUTPUT"
       - name: Upload validated release assets
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: appliance-rs-linux-x86_64
           path: ${{ steps.package.outputs.asset-path }}

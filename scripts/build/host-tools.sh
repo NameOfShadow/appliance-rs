@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared by source builds and the VM disk helper. Never source os-release as code.
 allow_image_shell() {
   case "${APPLIANCE_USE_NIX:-auto}" in

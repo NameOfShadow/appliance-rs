@@ -3,6 +3,11 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 ROOT=$PWD
+CI_KERNELS=
+if [[ ${1:-} == --ci-kernels ]]; then
+  CI_KERNELS=${2:?--ci-kernels requires the downloaded artifact directory}
+  shift 2
+fi
 VERSION=$(python3 tools/check-version.py "${@}")
 RELEASE_TOOLCHAIN=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("rust-toolchain.toml").read_text())["toolchain"]["channel"])')
 # Keep the selected toolchain when cargo runs in temporary projects/cache paths.
@@ -31,24 +36,33 @@ if [[ -e "$OUTPUT" ]]; then
   echo "Release output already exists: $OUTPUT (move it aside before rebuilding)" >&2
   exit 1
 fi
-./scripts/dev/check.sh
-./scripts/dev/check-cargo-install.sh
-python3 tools/fetch-sources.py
+if [[ -z "$CI_KERNELS" ]]; then
+  ./scripts/dev/check.sh
+  ./scripts/dev/check-cargo-install.sh
+fi
 export JOBS=${JOBS:-2}
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
   if [[ -f SOURCE_DATE_EPOCH ]]; then SOURCE_DATE_EPOCH=$(cat SOURCE_DATE_EPOCH);
   else SOURCE_DATE_EPOCH=$(git log -1 --format=%ct); fi
 fi
 export SOURCE_DATE_EPOCH
-export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S UTC')"
+KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S UTC')
+export KBUILD_BUILD_TIMESTAMP
 export KBUILD_BUILD_USER=appliance KBUILD_BUILD_HOST=builder KBUILD_BUILD_VERSION=1
+if [[ -n "$CI_KERNELS" ]]; then
+  # The workflow requires the separate quality job before calling this path.
+  python3 tools/ci-kernels.py install "$CI_KERNELS"
+fi
+python3 tools/fetch-sources.py
 ./scripts/build/build-busybox.sh
 python3 tools/collect-notices.py
-for profile in minimal network firewall storage; do
-  APPLIANCE_KERNEL_PROFILE="$profile" \
-    APPLIANCE_KERNEL_OUTPUT="$ROOT/dist/appliance-linux-7.3.11-$profile-bzImage" \
-    ./scripts/build/kernel-env.sh
-done
+if [[ -z "$CI_KERNELS" ]]; then
+  for profile in minimal network firewall storage; do
+    APPLIANCE_KERNEL_PROFILE="$profile" \
+      APPLIANCE_KERNEL_OUTPUT="$ROOT/dist/appliance-linux-7.3.11-$profile-bzImage" \
+      ./scripts/build/kernel-env.sh
+  done
+fi
 cargo build --locked --release -p appliance-cli --target x86_64-unknown-linux-musl
 CLI="$ROOT/build/cargo/x86_64-unknown-linux-musl/release/appliance"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/appliance-release.XXXXXXXX")

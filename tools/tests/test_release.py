@@ -23,7 +23,7 @@ class ReleaseSources(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "project"
         self.root.mkdir()
-        for name in ["src", "crates", "scripts", "tools", "config", "examples", "docs", "licenses", ".cargo", ".github", "build", "dist"]:
+        for name in ["src", "crates", "scripts", "tools", "config", "examples", "docs", "tests", "licenses", ".cargo", ".github", "build", "dist"]:
             (self.root / name).mkdir()
         for name in ["fetch-sources.py", "release-sources.py", "check-version.py", "prepare-runtime.py"]:
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
@@ -91,10 +91,12 @@ class ReleaseSources(unittest.TestCase):
             self.assertEqual(cargo["dependencies"]["appliance-sdk"]["path"], ".appliance/sdk")
 
     def test_source_bundle_preserves_inputs_and_omits_guest_disks(self):
-        for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "README.md", "AGENTS.md", "LICENSE", "THIRD_PARTY.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", ".gitignore", ".gitattributes", "appliance"]:
+        for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml", "README.md", "AGENTS.md", "LICENSE", "THIRD_PARTY.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", ".gitignore", ".gitattributes", "appliance"]:
             (self.root / name).write_text("fixture\n")
         (self.root / "SOURCE_COMMIT").write_text("a" * 40 + "\n")
-        (self.root / "python").mkdir()
+        (self.root / "python/tests").mkdir(parents=True)
+        (self.root / "python/tests/test_runtime.py").write_text("# Python SDK test fixture\n")
+        (self.root / "tests/guest_lifecycle.rs").write_text("// Rust integration test fixture\n")
         (self.root / "python/appliance_build.py").write_text("# Python SDK fixture\n")
         (self.root / "python/appliance_runtime.py").write_text("# Python runtime fixture\n")
         for name in ["examples/test/.appliance/data.vdi", "examples/test/target/private", "examples/test/src/main.rs", "licenses/generated/notice.txt", ".local/notes/next-session.md"]:
@@ -116,6 +118,9 @@ class ReleaseSources(unittest.TestCase):
             self.assertFalse(any("/.local" in name for name in names))
             prefix = "appliance-rs-sources/"
             self.assertIn(prefix + "appliance-rs/AGENTS.md", names)
+            self.assertIn(prefix + "appliance-rs/deny.toml", names)
+            self.assertIn(prefix + "appliance-rs/tests/guest_lifecycle.rs", names)
+            self.assertIn(prefix + "appliance-rs/python/tests/test_runtime.py", names)
             self.assertEqual(archive.extractfile(prefix + "upstream/upstream.tar.gz").read(), self.archive.read_bytes())
             self.assertEqual(archive.extractfile(prefix + "appliance-rs/SOURCE_COMMIT").read(), b"a" * 40 + b"\n")
             self.assertEqual(archive.extractfile(prefix + "appliance-rs/SOURCE_DATE_EPOCH").read(), b"17\n")

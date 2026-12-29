@@ -22,6 +22,6 @@ fi
 ffmpeg -v error -y -threads 2 -filter_threads 2 -i "$raw" \
     -vf "$filter,palettegen=stats_mode=diff:max_colors=160" -frames:v 1 -update 1 "$palette"
 ffmpeg -v error -y -threads 2 -filter_complex_threads 2 -i "$raw" -i "$palette" \
-    -filter_complex "[0:v]$filter[video];[video][1:v]paletteuse=dither=none:diff_mode=rectangle" \
+    -filter_complex "[0:v]${filter}[video];[video][1:v]paletteuse=dither=none:diff_mode=rectangle" \
     -gifflags +offsetting+transdiff -loop 0 "$output"
 ffprobe -v error -show_entries stream=width,height,duration,nb_frames -of json "$output"

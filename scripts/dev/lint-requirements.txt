@@ -1,0 +1,3 @@
+# Linux x86_64 wheels for the CI lint job.
+ruff==0.11.13 --hash=sha256:4ffbc82d70424b275b089166310448051afdc6e914fdab90e08df66c43bb5ca9
+shellcheck-py==0.10.0.1 --hash=sha256:c1c266f7f54cd286057c592ead3095f93d123acdcabf048879a7d8900c3aac7b

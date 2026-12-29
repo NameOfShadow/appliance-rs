@@ -16,15 +16,17 @@ with tempfile.TemporaryDirectory(prefix="appliance-sources-") as temporary:
     source.mkdir()
     project = source / "appliance-rs"
     project.mkdir()
-    for name in ["src", "crates", "scripts", "tools", "config", "examples", "docs", "licenses", ".cargo", ".github"]:
+    for name in ["src", "crates", "scripts", "tools", "config", "examples", "docs", "tests", "licenses", ".cargo", ".github"]:
         shutil.copytree(ROOT / name, project / name,
                         ignore=shutil.ignore_patterns("target", ".appliance", "__pycache__"))
-    for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "README.md", "AGENTS.md", "LICENSE", "THIRD_PARTY.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", ".gitignore", ".gitattributes", "appliance"]:
+    for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml", "README.md", "AGENTS.md", "LICENSE", "THIRD_PARTY.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", ".gitignore", ".gitattributes", "appliance"]:
         shutil.copy2(ROOT / name, project / name)
     (project / "python").mkdir()
     for name in ["appliance_build.py", "appliance_runtime.py"]:
         python_sdk = Path("python") / name
         shutil.copy2(ROOT / python_sdk, project / python_sdk)
+    shutil.copytree(ROOT / "python/tests", project / "python/tests",
+                    ignore=shutil.ignore_patterns("__pycache__"))
     commit_file = ROOT / "SOURCE_COMMIT"
     commit = commit_file.read_text().strip() if commit_file.is_file() else subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()

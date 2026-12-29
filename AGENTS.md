@@ -61,8 +61,8 @@ Run the standard checks from the repository root:
 
 This runs version validation, `cargo fmt --all -- --check`,
 `cargo test --locked --workspace`,
-`cargo clippy --locked --workspace --all-targets -- -D warnings`,
-Python release tests, and shell/Python syntax checks.
+strict Clippy with all workspace features and for the musl guest binaries,
+Python release and runtime SDK tests, and shell/Python syntax checks.
 Cargo outputs go to `build/cargo/` through `.cargo/config.toml`.
 
 For focused checks:
@@ -95,8 +95,8 @@ Documentation-only edits need link and command review, not a full kernel build.
   original project code is MIT, while Linux and BusyBox retain their licenses.
 - GitHub CI builds and tests packages. A version tag reuses a successful
   main-branch CI artifact for the exact commit, waiting for a running CI job.
-  If no suitable artifact exists, the release workflow builds it. Publication
-  checks the manifest version/commit and automatically uploads to Releases.
+  Missing, expired or failed CI artifacts block publication. Publication checks
+  the manifest version/commit and automatically uploads to Releases.
   Complete the acceptance checks in `docs/releasing.md` before pushing the
   tag, including real VirtualBox shutdown and persistence for VM changes.
 - Do not publish, push tags or overwrite release assets unless requested.

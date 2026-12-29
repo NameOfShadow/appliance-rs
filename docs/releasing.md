@@ -51,9 +51,18 @@ APPLIANCE_KERNEL_LLVM=0 BUSYBOX_CROSS_COMPILE='' BUSYBOX_CC=musl-gcc \
 ## CI and acceptance
 
 Push the reviewed commit to `main`. The CI workflow validates versions,
-formatting, Rust and Python tests, Clippy, script syntax and crate installation.
-It fetches verified upstream sources, builds BusyBox and four kernels,
-packages the CLI, backend, sources and notices, installs the packaged backend,
+formatting, Rust and Python tests, strict Clippy, Ruff, ShellCheck, actionlint,
+Cargo dependency sources and isolated crate installation. The four release
+kernels build on separate runners in parallel with these checks. The hosted
+build uses checksum-pinned upstream archives and downloads the four kernel
+artifacts from its own run. Before staging them it verifies the commit,
+workflow origin, platform version, build epoch, tool versions, source pin,
+profile fragments, resolved configs and file hashes. Kernel jobs have no shared
+build or dependency cache. The installed-boot overlay follows the dedicated
+workflow in [signed updates](signed-updates.md).
+
+After those jobs pass, CI builds BusyBox, packages the CLI, backend, sources
+and notices, installs the packaged backend,
 builds a fresh project, moves it and rebuilds offline. QEMU boots the runtime
 workload across the profiles to check networking, service behavior, storage,
 migrations and shutdown. Download the exact commit's validated artifacts and
