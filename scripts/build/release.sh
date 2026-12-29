@@ -84,10 +84,10 @@ for path in Path(sys.argv[1]).iterdir():
         path.unlink()
 PY
 APPLIANCE_BACKEND="$WORK/backend" "$CLI" backend pack "$WORK/assets/backend.tar.gz"
-install -m 0755 "$CLI" "$WORK/assets/appliance-x86_64-linux-musl"
+install -m 0755 "$CLI" "$WORK/appliance-x86_64-linux-musl"
 tar -czf "$WORK/assets/appliance-x86_64-linux-musl.tar.gz" \
   --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-  -C "$WORK/assets" appliance-x86_64-linux-musl -C "$ROOT" LICENSE THIRD_PARTY.md licenses
+  -C "$WORK" appliance-x86_64-linux-musl -C "$ROOT" LICENSE THIRD_PARTY.md licenses
 python3 tools/release-sources.py "$WORK/assets" "$SOURCE_DATE_EPOCH"
 cp LICENSE THIRD_PARTY.md "$WORK/assets/"
 # Validate the exact packaged backend and installed CLI without a source backend.
@@ -122,19 +122,20 @@ python3 tools/prepare-runtime.py "$WORK/runtime-check" "$VERSION" "$BACKEND_HASH
   cd "$WORK/runtime-check"
   env -u APPLIANCE_BACKEND APPLIANCE_CACHE_DIR="$WORK/cache" "$CLI" build
 )
-python3 tools/check-qemu.py --project "$WORK/runtime-check" \
+DIAGNOSTICS="${APPLIANCE_RELEASE_DIAGNOSTICS_DIR:-$ROOT/dist/release-diagnostics/$VERSION}"
+mkdir -p "$DIAGNOSTICS"
+if ! python3 tools/check-qemu.py --project "$WORK/runtime-check" \
+  --log "$DIAGNOSTICS/qemu-check.log" \
   --kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-firewall-bzImage" \
   --extra-kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-minimal-bzImage" \
   --extra-kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-network-bzImage" \
-  --extra-kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-storage-bzImage"
-cp "$WORK/runtime-check/.appliance/qemu-check.log" "$WORK/assets/qemu-check.log"
+  --extra-kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-storage-bzImage" \
+  > "$DIAGNOSTICS/qemu-check-output.log" 2>&1; then
+  echo "QEMU validation failed. Diagnostics: $DIAGNOSTICS" >&2
+  exit 1
+fi
+echo "QEMU validation passed. Diagnostics: $DIAGNOSTICS"
 python3 tools/release-manifest.py "$WORK/assets"
-(
-  cd "$WORK/assets"
-  sha256sum ./* > "$WORK/SHA256SUMS"
-  mv "$WORK/SHA256SUMS" .
-  sha256sum --check SHA256SUMS
-)
 mkdir -p "$(dirname "$OUTPUT")"
 mv "$WORK/assets" "$OUTPUT"
 echo "Validated release artifacts: $OUTPUT"

@@ -21,8 +21,8 @@ tagged source before publication. Test the matching CLI and backend together.
 ## Trusted Publishing
 
 The release workflow runs on a version-tag push. It requires successful
-main CI artifacts for the exact tagged commit, verifies the version, commit,
-manifest and checksums, publishes GitHub release assets, then verifies
+manual main-branch `Release Build` assets for the exact tagged commit, verifies
+the version, commit, manifest and checksums, publishes GitHub release assets, then verifies
 anonymous backend downloads before publishing the crate. Ordinary branch pushes
 do not publish a crate.
 

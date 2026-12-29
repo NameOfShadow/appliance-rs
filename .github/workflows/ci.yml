@@ -5,14 +5,42 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: quality-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  validate:
-    uses: ./.github/workflows/build.yml
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned quality tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/quality-tools"
+          "$RUNNER_TEMP/quality-tools/bin/pip" --isolated install --index-url https://pypi.org/simple \
+            --require-hashes --only-binary=:all: --no-deps -r scripts/dev/lint-requirements.txt
+          cd "$RUNNER_TEMP/quality-tools/bin"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          echo '023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  actionlint.tar.gz' | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+            -o cargo-deny.tar.gz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.18.9/cargo-deny-0.18.9-x86_64-unknown-linux-musl.tar.gz
+          echo '491d04e4c05d7c92582e3d40ec94126c52472a546326a6d29473a5a4e73babd2  cargo-deny.tar.gz' | sha256sum --check
+          tar -xzf cargo-deny.tar.gz --strip-components=1 cargo-deny-0.18.9-x86_64-unknown-linux-musl/cargo-deny
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Lint shell scripts, Python and workflows
+        run: ./scripts/dev/lint.sh
+      - name: Check Rust, Python and Cargo dependency sources
+        run: |
+          rustup show active-toolchain
+          ./scripts/dev/check.sh
+          cargo deny --workspace --all-features --locked --offline check sources

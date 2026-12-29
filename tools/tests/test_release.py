@@ -1,5 +1,6 @@
 """Exercise release source integrity and source archive contents offline."""
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -11,10 +12,37 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
 TAG = "v" + VERSION
+ASSET_PAYLOADS = ("LICENSE", "THIRD_PARTY.md", "appliance-x86_64-linux-musl.tar.gz",
+                  "appliance-rs-sources.tar.gz", "backend.tar.gz", "backend.sha256")
+SPEC = importlib.util.spec_from_file_location("release_manifest", ROOT / "tools/release-manifest.py")
+MANIFEST = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MANIFEST)
+
+
+def write_payloads(directory):
+    for name in ASSET_PAYLOADS:
+        (directory / name).write_text(f"fixture: {name}\n")
+    backend = hashlib.sha256((directory / "backend.tar.gz").read_bytes()).hexdigest()
+    (directory / "backend.sha256").write_text(backend + "\n")
+
+
+def write_public_assets(directory, version, commit):
+    write_payloads(directory)
+    data = {name: (directory / name).read_bytes() for name in ASSET_PAYLOADS}
+    contents = {"version": version, "commit": commit, "artifacts": {
+        name: {"sha256": hashlib.sha256(value).hexdigest(), "bytes": len(value)}
+        for name, value in data.items()
+    }}
+    data["release.json"] = json.dumps(contents).encode()
+    (directory / "release.json").write_bytes(data["release.json"])
+    sums = "".join(f"{hashlib.sha256(value).hexdigest()}  ./{name}\n"
+                   for name, value in sorted(data.items()))
+    (directory / "SHA256SUMS").write_text(sums)
 
 
 class ReleaseSources(unittest.TestCase):
@@ -25,7 +53,7 @@ class ReleaseSources(unittest.TestCase):
         self.root.mkdir()
         for name in ["src", "crates", "scripts", "tools", "config", "examples", "docs", "tests", "licenses", ".cargo", ".github", "build", "dist"]:
             (self.root / name).mkdir()
-        for name in ["fetch-sources.py", "release-sources.py", "check-version.py", "prepare-runtime.py"]:
+        for name in ["fetch-sources.py", "release-sources.py", "release-manifest.py", "check-version.py", "prepare-runtime.py"]:
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
         self.archive = self.root / "build/upstream.tar.gz"
         with tarfile.open(self.archive, "w:gz") as archive:
@@ -131,6 +159,35 @@ class ReleaseSources(unittest.TestCase):
             self.assertIn(prefix + "generated-configs/busybox.config", names)
             self.assertTrue(all(entry.mtime == 17 for entry in archive.getmembers()))
 
+    def test_manifest_writer_and_verifier_cover_only_the_public_assets(self):
+        directory = self.root / "assets"
+        directory.mkdir()
+        (self.root / "Cargo.toml").write_text(f'[package]\nversion = "{VERSION}"\n')
+        expected_commit = "a" * 40
+        (self.root / "SOURCE_COMMIT").write_text(expected_commit + "\n")
+        write_payloads(directory)
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "17"}), \
+             patch.object(MANIFEST, "ROOT", self.root), \
+             patch.object(MANIFEST, "tool_version", return_value="tool 1.0"):
+            MANIFEST.write_manifest(directory)
+        result = self.run_tool("release-manifest.py", directory, "--verify", VERSION, expected_commit)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({path.name for path in directory.iterdir()},
+                         {*ASSET_PAYLOADS, "release.json", "SHA256SUMS"})
+        manifest = json.loads((directory / "release.json").read_text())
+        self.assertEqual(set(manifest["artifacts"]), set(ASSET_PAYLOADS))
+        sums = (directory / "SHA256SUMS").read_text()
+        self.assertNotIn("qemu-check.log", sums)
+        self.assertNotIn("./appliance-x86_64-linux-musl\n", sums)
+        for forbidden in ("qemu-check.log", "appliance-x86_64-linux-musl"):
+            with self.subTest(forbidden=forbidden):
+                path = directory / forbidden
+                path.write_text("forbidden")
+                result = self.run_tool("release-manifest.py", directory, "--verify", VERSION, expected_commit)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unexpected release asset set", result.stderr)
+                path.unlink()
+
     def test_release_publication_checks_assets_and_preserves_public_releases(self):
         script = self.root / "scripts/build/publish-release.sh"
         script.parent.mkdir(parents=True, exist_ok=True)
@@ -147,7 +204,6 @@ class ReleaseSources(unittest.TestCase):
         commit = subprocess.check_output(["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
         assets = self.root / "assets"
         assets.mkdir()
-        content = b"validated backend\n"
         binaries = self.root / "bin"
         binaries.mkdir()
         gh = binaries / "gh"
@@ -157,8 +213,9 @@ case "$1 $2" in
  "release view")
   case "$FAKE_GH_MODE" in
    missing) exit 1 ;;
-   published) printf 'false\\n' ;;
-   *) printf 'true\\n' ;;
+   published) printf '{"isDraft":false,"assets":[]}\\n' ;;
+   old-draft) printf '{"isDraft":true,"assets":[{"name":"qemu-check.log"}]}\\n' ;;
+   *) printf '{"isDraft":true,"assets":[{"name":"backend.tar.gz"}]}\\n' ;;
   esac
   ;;
  "release upload")
@@ -170,15 +227,23 @@ esac
         log = self.root / "gh.log"
         for mode, success in [("missing", True), ("draft", True), ("published", False),
                               ("corrupt", False), ("mismatch", False), ("wrong-version", False),
-                              ("upload-error", False)]:
+                              ("upload-error", False), ("old-draft", False), ("extra-raw", False),
+                              ("extra-log", False), ("missing-payload", False), ("bad-sums", False)]:
             with self.subTest(mode=mode):
-                manifest = json.dumps({"commit": "0" * 40 if mode == "mismatch" else commit,
-                                       "version": "999.0.0" if mode == "wrong-version" else VERSION}).encode()
-                (assets / "release.json").write_bytes(manifest)
-                (assets / "SHA256SUMS").write_text(
-                    hashlib.sha256(content).hexdigest() + "  backend.tar.gz\n" +
-                    hashlib.sha256(manifest).hexdigest() + "  release.json\n")
-                (assets / "backend.tar.gz").write_bytes(b"corrupt" if mode == "corrupt" else content)
+                for path in assets.iterdir():
+                    path.unlink()
+                write_public_assets(assets, "999.0.0" if mode == "wrong-version" else VERSION,
+                                    "0" * 40 if mode == "mismatch" else commit)
+                if mode == "corrupt":
+                    (assets / "backend.tar.gz").write_bytes(b"corrupt")
+                if mode == "extra-raw":
+                    (assets / "appliance-x86_64-linux-musl").write_bytes(b"raw")
+                if mode == "extra-log":
+                    (assets / "qemu-check.log").write_bytes(b"log")
+                if mode == "missing-payload":
+                    (assets / "LICENSE").unlink()
+                if mode == "bad-sums":
+                    (assets / "SHA256SUMS").write_text("bad checksum list")
                 log.write_text("")
                 env = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ["PATH"],
                            FAKE_GH_LOG=str(log), FAKE_GH_MODE=mode)
@@ -195,8 +260,12 @@ esac
                     self.assertEqual(len(calls), 3)
                     self.assertTrue(calls[1].startswith(f"release upload {TAG} "))
                     self.assertTrue(calls[2].startswith(f"release edit {TAG} --draft=false "))
-                elif mode in {"corrupt", "mismatch", "wrong-version"}:
+                elif mode in {"corrupt", "mismatch", "wrong-version", "extra-raw", "extra-log",
+                              "missing-payload", "bad-sums"}:
                     self.assertEqual(calls, [])
+                elif mode == "old-draft":
+                    self.assertEqual(len(calls), 1)
+                    self.assertIn("unexpected attachments", result.stderr)
                 elif mode == "published":
                     self.assertEqual(len(calls), 1)
                     self.assertIn("already published", result.stderr)

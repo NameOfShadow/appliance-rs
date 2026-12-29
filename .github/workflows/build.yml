@@ -1,14 +1,14 @@
-name: Build and validate
+name: Release Build
 
 on:
-  workflow_call:
-    inputs:
-      release-tag:
-        type: string
-        default: ''
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 env:
   APPLIANCE_KERNEL_LLVM: '0'
@@ -17,46 +17,35 @@ env:
   JOBS: '2'
   CARGO_TERM_COLOR: always
 
+concurrency:
+  group: release-build-${{ github.sha }}
+  cancel-in-progress: false
+
 jobs:
-  quality:
+  preflight:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned quality tools
-        run: |
-          python3 -m venv "$RUNNER_TEMP/quality-tools"
-          "$RUNNER_TEMP/quality-tools/bin/pip" --isolated install --index-url https://pypi.org/simple \
-            --require-hashes --only-binary=:all: --no-deps -r scripts/dev/lint-requirements.txt
-          cd "$RUNNER_TEMP/quality-tools/bin"
-          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
-            -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
-          echo '023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  actionlint.tar.gz' | sha256sum --check
-          tar -xzf actionlint.tar.gz actionlint
-          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
-            -o cargo-deny.tar.gz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.18.9/cargo-deny-0.18.9-x86_64-unknown-linux-musl.tar.gz
-          echo '491d04e4c05d7c92582e3d40ec94126c52472a546326a6d29473a5a4e73babd2  cargo-deny.tar.gz' | sha256sum --check
-          tar -xzf cargo-deny.tar.gz --strip-components=1 cargo-deny-0.18.9-x86_64-unknown-linux-musl/cargo-deny
-          echo "$PWD" >> "$GITHUB_PATH"
-      - name: Lint shell scripts, Python and workflows
-        run: ./scripts/dev/lint.sh
-      - name: Check the pinned toolchain and tag
+      - name: Check the diagnostics recipient
         env:
-          RELEASE_TAG: ${{ inputs.release-tag }}
+          CERT: ${{ vars.RELEASE_DIAGNOSTICS_CERT }}
         run: |
-          rustup show active-toolchain
-          if [[ -n "$RELEASE_TAG" ]]; then
-            python3 tools/check-version.py --tag "$RELEASE_TAG"
+          if [[ -z "$CERT" ]]; then
+            echo 'Set the RELEASE_DIAGNOSTICS_CERT repository variable before building releases.' >&2
+            exit 1
           fi
-      - name: Check Rust and Python and verify the crate installation
-        run: |
-          ./scripts/dev/check.sh
-          cargo deny --workspace --all-features --locked --offline check sources
-          ./scripts/dev/check-cargo-install.sh
+          printf '%s\n' "$CERT" > "$RUNNER_TEMP/recipient.pem"
+          openssl x509 -in "$RUNNER_TEMP/recipient.pem" -checkend 0 -noout
+          printf 'recipient check' | openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -out /dev/null "$RUNNER_TEMP/recipient.pem"
+
+  quality:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
 
   kernels:
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -110,18 +99,40 @@ jobs:
           pattern: release-kernel-*
           path: ${{ runner.temp }}/release-kernels
           digest-mismatch: error
+      - name: Verify installation from the packaged CLI crate
+        run: ./scripts/dev/check-cargo-install.sh
       - name: Build, package and boot the release
         id: package
         env:
-          RELEASE_TAG: ${{ inputs.release-tag }}
+          APPLIANCE_RELEASE_DIAGNOSTICS_DIR: ${{ runner.temp }}/release-diagnostics
         run: |
-          args=(--ci-kernels "$RUNNER_TEMP/release-kernels")
-          if [[ -n "$RELEASE_TAG" ]]; then
-            args+=(--tag "$RELEASE_TAG")
-          fi
-          ./scripts/build/release.sh "${args[@]}"
+          ./scripts/build/release.sh --ci-kernels "$RUNNER_TEMP/release-kernels"
           version=$(python3 tools/check-version.py)
           echo "asset-path=dist/releases/$version/" >> "$GITHUB_OUTPUT"
+      - name: Encrypt QEMU diagnostics
+        id: diagnostics
+        if: always()
+        env:
+          CERT: ${{ vars.RELEASE_DIAGNOSTICS_CERT }}
+        run: |
+          diagnostics="$RUNNER_TEMP/release-diagnostics"
+          if [[ ! -s "$diagnostics/qemu-check-output.log" && ! -s "$diagnostics/qemu-check.log" ]]; then
+            exit 0
+          fi
+          printf '%s\n' "$CERT" > "$RUNNER_TEMP/recipient.pem"
+          tar -czf - -C "$diagnostics" . | openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -out "$RUNNER_TEMP/qemu-diagnostics.tar.gz.cms" "$RUNNER_TEMP/recipient.pem"
+          echo "path=$RUNNER_TEMP/qemu-diagnostics.tar.gz.cms" >> "$GITHUB_OUTPUT"
+      - name: Upload encrypted QEMU diagnostics
+        if: always() && steps.diagnostics.outputs.path != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: appliance-rs-qemu-diagnostics
+          path: ${{ steps.diagnostics.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
       - name: Upload validated release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -130,4 +141,5 @@ jobs:
           if-no-files-found: error
           archive: true
           compression-level: 0
+          overwrite: true
           retention-days: 7

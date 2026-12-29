@@ -17,8 +17,8 @@ COMMIT = "a" * 40
 
 class Selection(unittest.TestCase):
     def setUp(self):
-        self.run = {"id": 12, "head_sha": COMMIT, "event": "push", "head_branch": "main",
-                    "path": ".github/workflows/ci.yml", "head_repository": {"full_name": REPO},
+        self.run = {"id": 12, "head_sha": COMMIT, "event": "workflow_dispatch", "head_branch": "main",
+                    "path": ".github/workflows/build.yml", "head_repository": {"full_name": REPO},
                     "status": "completed", "conclusion": "success"}
         self.artifact = {"id": 34, "name": SELECT.ARTIFACT, "expired": False,
                          "workflow_run": {"id": 12, "head_sha": COMMIT, "head_branch": "main"}}
@@ -42,16 +42,21 @@ class Selection(unittest.TestCase):
         with patch.object(SELECT, "select", return_value=None), \
              patch.dict("os.environ", {"GITHUB_REPOSITORY": REPO}), \
              patch("sys.argv", ["select-ci-artifact.py", "--commit", COMMIT, "--require-success"]):
-            with self.assertRaisesRegex(SystemExit, "retained assets from successful main CI"):
+            with self.assertRaisesRegex(SystemExit, "retained assets from a successful main-branch release build"):
                 SELECT.main()
 
     def test_completed_ci_is_reused_without_waiting(self):
         self.assertEqual(self.select(), ("12", "34"))
         self.assertEqual(self.seconds, 0)
-        self.assertIn("head_sha=" + COMMIT, self.queries[0][0])
+        endpoint = self.queries[0][0]
+        self.assertIn("/workflows/build.yml/runs?", endpoint)
+        self.assertIn("head_sha=" + COMMIT, endpoint)
+        self.assertIn("event=workflow_dispatch", endpoint)
+        self.assertIn("branch=main", endpoint)
 
     def test_untrusted_or_different_commit_runs_are_never_reused(self):
-        for field, value in [("head_sha", "b" * 40), ("event", "pull_request"),
+        for field, value in [("head_sha", "b" * 40), ("event", "pull_request"), ("event", "push"),
+                             ("path", ".github/workflows/ci.yml"),
                              ("head_branch", "feature"), ("path", ".github/workflows/other.yml"),
                              ("head_repository", {"full_name": "other/fork"}), ("head_repository", None)]:
             with self.subTest(field=field, value=value):
@@ -71,7 +76,7 @@ class Selection(unittest.TestCase):
         self.artifacts = []
         self.assertIsNone(self.select())
 
-    def test_waits_for_ci_including_main_and_tag_push_race(self):
+    def test_waits_for_a_queued_exact_release_build(self):
         queued = dict(self.run, status="queued", conclusion=None)
         snapshots = iter([[], [queued], [self.run]])
         original_query = self.query
@@ -85,21 +90,21 @@ class Selection(unittest.TestCase):
         self.assertEqual(self.select(), ("12", "34"))
         self.assertEqual(self.seconds, 30)
 
-    def test_tag_without_main_ci_falls_back_after_discovery(self):
+    def test_tag_without_release_build_has_no_artifact(self):
         self.runs = []
         self.assertIsNone(self.select())
         self.assertEqual(self.seconds, 30)
 
     def test_failed_ci_and_wait_timeout_do_not_start_duplicate_builds(self):
         self.runs = [dict(self.run, conclusion="failure")]
-        with self.assertRaisesRegex(RuntimeError, "CI failed"):
+        with self.assertRaisesRegex(RuntimeError, "Release build failed"):
             self.select()
         self.runs = [dict(self.run, status="in_progress", conclusion=None)]
         with self.assertRaisesRegex(RuntimeError, "Timed out"):
             self.select(wait_seconds=20)
         self.assertEqual(self.seconds, 20)
 
-    def test_cancelled_ci_can_fall_back_to_release_build(self):
+    def test_cancelled_build_has_no_artifact(self):
         self.runs = [dict(self.run, conclusion="cancelled")]
         self.assertIsNone(self.select())
 
@@ -111,7 +116,7 @@ class Selection(unittest.TestCase):
 
     def test_latest_failed_ci_is_not_bypassed_by_an_older_success(self):
         self.runs = [self.run, dict(self.run, id=99, conclusion="failure")]
-        with self.assertRaisesRegex(RuntimeError, "CI failed"):
+        with self.assertRaisesRegex(RuntimeError, "Release build failed"):
             self.select()
 
     def test_api_errors_propagate_instead_of_triggering_another_build(self):

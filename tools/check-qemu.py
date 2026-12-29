@@ -4,6 +4,7 @@ parser=argparse.ArgumentParser(description="Boot the runtime workload and check 
 parser.add_argument("--project",type=Path,required=True,help="built runtime-check project directory")
 parser.add_argument("--kernel",type=Path,required=True)
 parser.add_argument("--extra-kernel",type=Path,action="append",default=[],help="also boot this profile and check persistence, DHCP and ACPI")
+parser.add_argument("--log",type=Path,help="serial diagnostic log outside the release assets")
 args=parser.parse_args()
 VA=args.project.resolve()
 KERNEL=args.kernel.resolve()
@@ -13,7 +14,7 @@ work=tempfile.TemporaryDirectory(prefix="appliance-qemu-check-")
 disk=Path(work.name)/"check-data.raw"
 with disk.open("wb") as f:f.truncate(128*1024*1024)
 subprocess.run(["mke2fs","-q","-t","ext4","-F",str(disk)],check=True)
-log=open(VA/".appliance/qemu-check.log","wb")
+log=open(args.log or VA/".appliance/qemu-check.log","wb")
 password=secrets.token_urlsafe(24).encode()
 def public(data):
  if password in data:raise RuntimeError("guest echoed a test credential")
