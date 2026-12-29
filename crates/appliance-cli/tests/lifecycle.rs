@@ -56,6 +56,10 @@ for command in $APPLIANCE_APPLETS; do
     ln -s busybox "$root/bin/$command"
 done
 "$APPLIANCE_ROOTFS_HOOK" "$root"
+if [ -n "${APPLIANCE_GUEST_LIFECYCLE_MANIFEST:-}" ]; then
+    mkdir -p "$root/usr/lib/appliance"
+    cp "$APPLIANCE_GUEST_LIFECYCLE_MANIFEST" "$root/usr/lib/appliance/guest-lifecycle.json"
+fi
 cp "$root/etc/appliance/network.conf" "$APPLIANCE_OUTPUT_DIR/initramfs.cpio.gz"
 "#,
         );
@@ -212,6 +216,13 @@ resources = [{id = "frontend-network", kind = "network", name = "eth0"}]
             .unwrap()
             .contains("frontend-network")
     );
+    let guest: serde_json::Value = serde_json::from_slice(
+        &fs::read(output.join("rootfs/usr/lib/appliance/guest-lifecycle.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(guest["version"], 1);
+    assert_eq!(guest["first_boot"]["jobs"][0]["id"], "seed");
+    assert_eq!(guest["reconcile"]["resources"][0]["name"], "eth0");
     assert!(!output.join("rootfs/usr/bin/python3").exists());
 
     let tamper = hooks.replace("test -s", "printf tamper >");

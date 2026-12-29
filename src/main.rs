@@ -18,6 +18,7 @@ use supervision::Service;
 
 mod access;
 mod dev_exec;
+mod guest_lifecycle_runtime;
 mod journal;
 mod metrics;
 mod network;
@@ -564,6 +565,7 @@ fn process_service_control(
     services: &mut [Service],
     access: &mut Option<access::Access>,
     journal: &mut journal::Journal,
+    lifecycle: &guest_lifecycle_runtime::Lifecycle,
 ) {
     use access::Permission;
     use appliance_sdk::observe::{JournalFilter, MAX_RECORDS, Severity, valid_service};
@@ -644,6 +646,21 @@ fn process_service_control(
             continue;
         };
         let fields: Vec<_> = request.split_whitespace().collect();
+        if let ["v1", "lifecycle", fields @ ..] = fields.as_slice() {
+            if administrator {
+                match lifecycle.control(fields, services, access, journal) {
+                    Ok(reply) => {
+                        let _ = stream.write_all(reply.as_bytes());
+                    }
+                    Err(error) => {
+                        let _ = writeln!(stream, "ERR {error}");
+                    }
+                }
+            } else {
+                let _ = stream.write_all(b"ERR access denied\n");
+            }
+            continue;
+        }
         if fields.first() == Some(&"v1") {
             let response = match (access.as_mut(), fields.as_slice()) {
                 (Some(access), ["v1", "whoami"]) => Ok(access.caller(uid)),
@@ -747,6 +764,7 @@ fn supervise(
     mut services: Vec<Service>,
     mut access: Option<access::Access>,
     mut journal: journal::Journal,
+    lifecycle: guest_lifecycle_runtime::Lifecycle,
 ) -> ! {
     let control = open_service_control();
     let mut power = power::PowerButton::new();
@@ -766,7 +784,13 @@ fn supervise(
             SHUTDOWN.store(1, Ordering::SeqCst);
         }
         if let Some(listener) = &control {
-            process_service_control(listener, &mut services, &mut access, &mut journal);
+            process_service_control(
+                listener,
+                &mut services,
+                &mut access,
+                &mut journal,
+                &lifecycle,
+            );
         }
         handle_control_requests(&mut services, &mut journal);
         supervision::reap(&mut services, &mut journal);
@@ -808,6 +832,21 @@ fn main() {
     {
         if let Err(error) = read_service_config(std::path::Path::new(directory)) {
             eprintln!("invalid guest service configuration: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let [action, root] = args.as_slice()
+        && action == "--validate-guest-lifecycle"
+    {
+        let root = std::path::Path::new(root);
+        let result = appliance_init::guest_lifecycle::GuestManifest::load(root)
+            .and_then(|manifest| {
+                manifest.ok_or_else(|| std::io::Error::other("guest lifecycle manifest missing"))
+            })
+            .and_then(|manifest| manifest.validate_assembled(root));
+        if let Err(error) = result {
+            eprintln!("invalid guest lifecycle: {error}");
             std::process::exit(1);
         }
         return;
@@ -886,15 +925,22 @@ fn main() {
             None
         }
     };
-    if let Some(access) = &mut access
-        && let Ok(cmdline) = fs::read_to_string("/proc/cmdline")
-        && let Some(name) = cmdline
+    let enrollment_ready = match fs::read_to_string("/proc/cmdline") {
+        Ok(cmdline) => cmdline
             .split_ascii_whitespace()
             .find_map(|arg| arg.strip_prefix("appliance.enroll="))
-        && let Err(error) = access.enroll(name)
-    {
-        eprintln!("appliance-init: enrollment failed: {error}");
-    }
+            .is_none_or(|name| {
+                access.as_mut().is_some_and(|access| {
+                    if let Err(error) = access.enroll(name) {
+                        eprintln!("appliance-init: enrollment failed: {error}");
+                        false
+                    } else {
+                        true
+                    }
+                })
+            }),
+        Err(_) => false,
+    };
 
     let migrations_ready = if storage_ready {
         match run_data_migrations() {
@@ -912,6 +958,11 @@ fn main() {
     } else {
         false
     };
+    let lifecycle = guest_lifecycle_runtime::Lifecycle::boot(
+        storage_ready && migrations_ready && access.is_some() && enrollment_ready,
+        STORAGE_MOUNTED.load(Ordering::SeqCst),
+        &mut journal,
+    );
     println!(
         "appliance-init: service manager starts {:.2}s after init",
         init_started.elapsed().as_secs_f64()
@@ -924,7 +975,26 @@ fn main() {
             .filter(|s| s.name == "console")
             .collect()
     };
-    services.retain(|service| service.name != "console" || access.is_some());
+    if !lifecycle.ready {
+        let config = read_service_config(std::path::Path::new("/etc/appliance")).ok();
+        services.retain(|service| {
+            service.name == "console"
+                || config.as_ref().is_some_and(|config| {
+                    appliance_init::guest_lifecycle::protects_access(config, &service.name)
+                })
+        });
+    }
+    services.retain(|service| {
+        !lifecycle.job_service(&service.name) && (service.name != "console" || access.is_some())
+    });
+    if lifecycle.ready {
+        for service in &mut services {
+            service
+                .options
+                .after
+                .retain(|dependency| !lifecycle.job_service(dependency));
+        }
+    }
     // Old disks may contain the pre-authentication root console definition.
     if let Some(console) = services
         .iter_mut()
@@ -946,7 +1016,11 @@ fn main() {
     if services.iter().any(|service| service.name == "network") {
         enable_network_reload_signal();
     }
-    if STORAGE_MOUNTED.load(Ordering::SeqCst) && migrations_ready && dev_exec::enabled() {
+    if STORAGE_MOUNTED.load(Ordering::SeqCst)
+        && migrations_ready
+        && lifecycle.ready
+        && dev_exec::enabled()
+    {
         services.push(Service::new(
             "@guest-exec",
             "/init",
@@ -955,7 +1029,7 @@ fn main() {
             ServiceOptions::default(),
         ));
     }
-    supervise(services, access, journal);
+    supervise(services, access, journal, lifecycle);
 }
 
 fn observe_cli(args: &[String]) -> std::io::Result<()> {

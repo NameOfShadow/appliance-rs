@@ -91,6 +91,14 @@ impl Service {
             spec.options().clone(),
         )
     }
+    pub fn policy(&self) -> ServicePolicy {
+        self.policy
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn pid(&self) -> Option<i32> {
         self.child
     }

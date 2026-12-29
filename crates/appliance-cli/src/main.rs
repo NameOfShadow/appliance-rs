@@ -478,11 +478,13 @@ fn build(p: &Project, o: Options) -> Result<()> {
         return Err(format!("kernel not found: {}", kernel.display()).into());
     }
     ui::line("Image", "Assemble guest filesystem and bootable ISO");
+    let lifecycle = p.manifest.guest.stage_guest_manifest(out)?;
     let mut assemble = Command::new(os.join("scripts/build/build-initramfs.sh"));
     assemble
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("APPLIANCE_TYPED_BUILD_PLAN")
         .env_remove("APPLIANCE_SYSTEM_SPEC_DIR")
+        .env_remove("APPLIANCE_GUEST_LIFECYCLE_MANIFEST")
         .env("APPLIANCE_OUTPUT_DIR", out)
         .env("APPLIANCE_APPLETS", commands.list())
         .env("APPLIANCE_ROOTFS_HOOK", hook);
@@ -491,7 +493,16 @@ fn build(p: &Project, o: Options) -> Result<()> {
             .env("APPLIANCE_TYPED_BUILD_PLAN", plan.wire())
             .env("APPLIANCE_SYSTEM_SPEC_DIR", &p.root);
     }
+    if let Some(path) = &lifecycle {
+        assemble.env("APPLIANCE_GUEST_LIFECYCLE_MANIFEST", path);
+    }
     run(&mut assemble)?;
+    if let Some(path) = &lifecycle {
+        let installed = out.join("rootfs/usr/lib/appliance/guest-lifecycle.json");
+        if fs::read(installed).ok().as_deref() != Some(&fs::read(path)?) {
+            return Err("backend did not install the requested guest lifecycle manifest; use a compatible backend".into());
+        }
+    }
     commands.validate(&out.join("rootfs"))?;
     ui::line("OK", "Guest commands and boot dependencies verified");
     let iso = out.join("iso-root");

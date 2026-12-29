@@ -1,4 +1,5 @@
 pub mod boot_slots;
+pub mod guest_lifecycle;
 pub mod signed_update;
 
 #[cfg(test)]
