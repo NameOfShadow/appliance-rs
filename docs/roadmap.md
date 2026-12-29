@@ -124,6 +124,13 @@ Hooks must be explicit, scoped, logged and have timeouts, meaningful failures, d
 - Consider a declarative project configuration export for future language-independent construction; preserve Rust as the authoritative custom logic path.
 - Add a small number of demonstrable application examples, quality tutorials, an SDK API reference and an optional showcase terminal GIF. Avoid scope creep into general-purpose infrastructure orchestration or a desktop distribution.
 
+### 0.6 — optional boot and console themes
+
+- Offer an opt-in lightweight graphical boot and console theme module, without requiring a desktop environment. Keep the minimal image and headless serial console unchanged when disabled or no display is available.
+- Support theme manifests and image assets, custom layouts, typography, colors, animated logos and progress indicators driven by actual init and service readiness events. Provide built-in themes and a preview tool without rebuilding the image.
+- Provide consistent themes for startup, update, error, shutdown and local sign-in; preserve the existing authentication and recovery mechanisms and expose useful diagnostics on failure.
+- Test supported virtual displays, fallback to the text console and reliable handoff to authentication. Theme failures must never block boot or hide recovery access.
+
 ## Milestone 1.0 — stable platform for independent developers
 
 A 1.0 release should be a stability and production-readiness milestone, not an arbitrary number of functions. Freeze and document a versioned Rust SDK and control protocol, maintain compatibility/migration policy, support secure account enrollment, a dependency-aware init, verified build/export, persistent storage, observability APIs and independently published signed updates with A/B recovery.
