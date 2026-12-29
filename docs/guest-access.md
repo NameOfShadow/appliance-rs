@@ -90,6 +90,94 @@ root-only. The last enrolled administrator cannot be locked. Locking an
 account blocks new logins and future privileged requests. Existing processes
 stay running.
 
+## Delegate read access
+
+Bake an optional version-1 JSON policy into
+`/usr/lib/appliance/runtime-permissions.json` as a root-owned regular file
+with mode `0444`. For example, add this file asset to the system spec for
+an appliance that declares the service account `reader` at UID 1100.
+
+```rust
+.file(RootfsFile::new(
+    "assets/runtime-permissions.json",
+    "/usr/lib/appliance/runtime-permissions.json",
+    0o444,
+))
+```
+
+```json
+{
+  "version": 1,
+  "subjects": [
+    {
+      "account": "reader",
+      "uid": 1100,
+      "grants": [
+        {"operation": "service-status", "service": "worker"},
+        {"operation": "journal", "service": "worker"}
+      ]
+    }
+  ]
+}
+```
+
+PID 1 loads the policy once at access initialization. Each grant adds a
+read permission for one exact resource or for a named system-wide read
+listed below. The account name and UID must match an image-declared service
+or login account. A login account must also be enrolled and unlocked at the
+time of each request. The 64 KiB policy limit, file ownership and mode,
+directory ownership and write protection, and schema are checked at load.
+If a policy is absent or invalid, built-in permissions apply and no custom
+grants take effect. An invalid policy is reported at guest startup.
+
+To change grants, supply the policy in the next image. The socket exposes
+no operation to change policy. On installed systems the managed signed
+update interface uses a bundle ID to stage a verified image in the inactive
+slot. The request has no destination path or slot override. Administrator
+and UID 0 peers are subject to the same stage, arm and discard contract.
+Trial confirmation belongs to the supervisor health gate.
+
+## Control socket v1
+
+The existing socket at `/run/appliance/control.sock` authenticates each
+connection with Linux `SO_PEERCRED`. Send one newline-terminated request
+per connection. Replies begin with `OK ` or `ERR `. The legacy service
+commands retain their wire format. Unknown versions, unknown operations and
+malformed requests are denied before dispatch, including for UID 0.
+
+| Request | Built-in permission | Optional read grant | Successful reply |
+| --- | --- | --- | --- |
+| `v1 whoami` | UID 0, active login, or declared service | | `OK v1 UID NAME` |
+| `v1 password` with binary payload | Active enrolled login with persistent storage | | `OK v1 accepted` |
+| `v1 account status NAME` | Administrator or UID 0 | `account-status` with exact `account` | `OK v1 NAME ROLE STATE` |
+| `v1 account lock NAME`, `v1 account unlock NAME` | Administrator or UID 0 | | `OK v1 NAME ROLE STATE` |
+| `v1 poweroff` | Administrator or UID 0 | | `OK v1 accepted` |
+| `status SERVICE` | Administrator or UID 0 | `service-status` with exact `service` | `OK SERVICE PID STATE` |
+| `start SERVICE`, `stop SERVICE`, `restart SERVICE` | Administrator or UID 0. Only UID 0 can mutate `console`, `network`, and `@guest-exec` | | `OK accepted` or `OK already running` |
+| `v1 journal SERVICE LEVEL SINCE LIMIT` | Administrator or UID 0 | `journal` with exact `service` | `OK v1 journal` followed by record lines |
+| `v1 metrics system` | Administrator or UID 0 | `system-metrics` | `OK v1` with system metrics fields |
+| `v1 metrics service SERVICE` | Administrator or UID 0 | `service-metrics` with exact `service` | `OK v1` with service metrics fields |
+| `v1 lifecycle plan` | Administrator or UID 0 | `lifecycle-plan` | `OK v1 JSON` plan and revision |
+| `v1 lifecycle apply REV` | Administrator or UID 0 | | `OK v1 JSON` apply report |
+| `v1 lifecycle retry ID` | Administrator or UID 0 | | `OK v1 JSON` retry acknowledgement |
+| `v1 update status` | Administrator or UID 0 | `update-status` | `OK v1 JSON` update status |
+| `v1 update stage ID`, `v1 update arm`, `v1 update discard` | Administrator or UID 0 | | `OK v1 accepted` |
+
+For the journal, `~` selects all services and requires the built-in
+administrator or root permission. Use `-` for no minimum severity or no
+starting timestamp. A timestamp is in Unix milliseconds. Metrics and journal
+payload types are defined in `appliance_sdk::observe`. The password command
+uses the exact header `v1 password\n`, two bytes giving the current and new
+password lengths, then the two raw password byte strings in that order. The
+SDK handles this binary framing and its replies.
+
+Lifecycle apply expects the current 64-character lowercase hexadecimal
+revision from the plan. Retry approves only the named first-boot job.
+Update requests require installed-boot dispatch. A stage ID is 1 to 64
+ASCII letters, digits, hyphens or underscores. Status reports the running
+slot, trial and busy flags, slot metadata and the last asynchronous outcome.
+An accepted mutation has queued work. Query status for the result.
+
 ## Upgrade an existing project
 
 Rebuild with the updated backend. Legacy manifests and numeric service
