@@ -19,6 +19,10 @@ Appliance RS is a Rust-first toolkit for building self-contained Linux virtual a
 
 Build network services, storage appliances, internal web applications and dedicated infrastructure products. Focus on the application; Appliance RS provides the operating system and runtime.
 
+![Appliance RS creates a Rust project, checks the host, builds an ISO and boots it in headless QEMU before shutdown.](docs/assets/demo/appliance-v0.3.0-contrast.gif)
+
+*Recorded with the released Appliance RS 0.3.0 CLI. The backend cache was preloaded and idle waits were shortened.* [Reproduce the demo](docs/assets/demo/README.md)
+
 ## Why Appliance RS?
 
 - **Rust-first system specification.** Configure users, networking, storage, binaries, assets and services in one typed Rust SDK.

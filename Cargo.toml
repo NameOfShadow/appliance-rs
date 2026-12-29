@@ -1,5 +1,6 @@
 [package]
 name = "appliance-init"
+exclude = ["/docs/assets/demo/"]
 version = "0.3.0"
 edition = "2024"
 license = "MIT"
