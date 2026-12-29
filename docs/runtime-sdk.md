@@ -107,6 +107,57 @@ The force flag bypasses graceful shutdown.
 saves them and requests a network restart. If application fails the new
 configuration may already be on disk.
 
+## Guest lifecycle and signed updates
+
+Use `control::ControlClient` from an authorized guest process. It sends
+versioned requests to the same local control socket. The guest checks the
+caller's identity and permissions for each operation.
+
+Preview the declared resources, then apply the revision you reviewed. If
+the server rejects a stale revision, request a fresh plan. Inspect each
+apply entry for blocked or failed resources.
+
+```rust
+use appliance_sdk::control::ControlClient;
+
+let client = ControlClient::new();
+let plan = client.lifecycle_plan()?;
+for entry in &plan.entries {
+    println!("{}: {:?} ({})", entry.id, entry.observed.status, entry.observed.detail);
+}
+
+// After reviewing the plan and confirming the change.
+let report = client.lifecycle_apply(&plan.revision)?;
+for entry in report.entries {
+    println!("{}: {:?} ({})", entry.id, entry.outcome, entry.detail);
+}
+```
+
+`client.lifecycle_retry("seed-db")?` approves retrying that declared
+first-boot job on the next boot.
+
+On an installed appliance, submit a bundle already deposited in the local
+update inbox:
+
+```rust
+client.update_stage("release_12")?;
+// In a later poll.
+let status = client.update_status()?;
+if !status.busy {
+    if let Some(last) = status.last {
+        println!("{:?}: {:?}", last.action, last.outcome.error);
+    }
+}
+```
+
+`update_arm()` and `update_discard()` use the same worker. A successful
+submission acknowledges admission. Wait for `busy` to clear and confirm
+that `last` reports the operation you submitted with an empty
+`outcome.error` before proceeding. After a successful arm, reboot to
+start the trial. A transport error can leave admission uncertain. Read
+status before resubmitting. See [signed updates](signed-updates.md#runtime-commands)
+for the inbox layout and installed-boot workflow.
+
 ## Persistent storage and migrations
 
 `persistent_directory` seeds a directory from the image once, then bind

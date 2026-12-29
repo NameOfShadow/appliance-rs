@@ -4,6 +4,9 @@ use std::{
     os::unix::net::UnixStream,
     time::Duration,
 };
+mod versioned;
+pub use versioned::*;
+
 pub const SOCKET: &str = "/run/appliance/control.sock";
 /// Root-owned socket; callers must have permission to connect.
 /// Replies beginning with ERR are returned as errors, not successful requests.
@@ -33,7 +36,11 @@ pub(crate) fn request_with_timeout(message: &str, timeout: Duration) -> io::Resu
 }
 
 pub(crate) fn connect(timeout: Duration) -> io::Result<UnixStream> {
-    let socket = UnixStream::connect(SOCKET)?;
+    connect_at(SOCKET.as_ref(), timeout)
+}
+
+fn connect_at(path: &std::path::Path, timeout: Duration) -> io::Result<UnixStream> {
+    let socket = UnixStream::connect(path)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     Ok(socket)
