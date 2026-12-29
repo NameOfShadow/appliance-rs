@@ -411,12 +411,15 @@ fn build(p: &Project, o: Options) -> Result<()> {
         );
     }
     ui::line("Compile", "Host system spec");
-    let hook = if declarative {
+    let (hook, python_inventory) = if declarative {
         spec::compile(p, out)?
     } else {
         let builder = p.builder()?;
         cargo(p, &[builder], false)?;
-        p.root.join("target/release").join(builder)
+        (
+            p.root.join("target/release").join(builder),
+            spec::PythonInventory::default(),
+        )
     };
     let plan = (declarative || p.typed_spec())
         .then(|| build_plan::BuildPlan::discover(&hook, &p.root))
@@ -523,6 +526,7 @@ fn build(p: &Project, o: Options) -> Result<()> {
             return Err("backend did not install the requested guest lifecycle manifest; use a compatible backend".into());
         }
     }
+    python_inventory.verify(&out.join("rootfs"))?;
     commands.validate(&out.join("rootfs"))?;
     ui::line("OK", "Guest commands and boot dependencies verified");
     let iso = out.join("iso-root");
@@ -1036,10 +1040,11 @@ fn export_backend_from(source: &Path, destination: &Path) -> Result<()> {
     if source.join("docs").is_dir() {
         copy_tree(&source.join("docs"), &destination.join("docs"))?;
     }
-    let python_sdk = "python/appliance_build.py";
-    if source.join(python_sdk).is_file() {
-        fs::create_dir(destination.join("python"))?;
-        fs::copy(source.join(python_sdk), destination.join(python_sdk))?;
+    for python_sdk in ["python/appliance_build.py", "python/appliance_runtime.py"] {
+        if source.join(python_sdk).is_file() {
+            fs::create_dir_all(destination.join("python"))?;
+            fs::copy(source.join(python_sdk), destination.join(python_sdk))?;
+        }
     }
     fs::create_dir_all(destination.join("dist"))?;
     for entry in fs::read_dir(source.join("dist"))? {

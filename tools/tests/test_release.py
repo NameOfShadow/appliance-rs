@@ -96,6 +96,7 @@ class ReleaseSources(unittest.TestCase):
         (self.root / "SOURCE_COMMIT").write_text("a" * 40 + "\n")
         (self.root / "python").mkdir()
         (self.root / "python/appliance_build.py").write_text("# Python SDK fixture\n")
+        (self.root / "python/appliance_runtime.py").write_text("# Python runtime fixture\n")
         for name in ["examples/test/.appliance/data.vdi", "examples/test/target/private", "examples/test/src/main.rs", "licenses/generated/notice.txt", ".local/notes/next-session.md"]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +121,7 @@ class ReleaseSources(unittest.TestCase):
             self.assertEqual(archive.extractfile(prefix + "appliance-rs/SOURCE_DATE_EPOCH").read(), b"17\n")
             self.assertIn(prefix + "appliance-rs/examples/test/src/main.rs", names)
             self.assertEqual(archive.extractfile(prefix + "appliance-rs/python/appliance_build.py").read(), b"# Python SDK fixture\n")
+            self.assertEqual(archive.extractfile(prefix + "appliance-rs/python/appliance_runtime.py").read(), b"# Python runtime fixture\n")
             self.assertIn(prefix + "appliance-rs/licenses/generated/notice.txt", names)
             self.assertIn(prefix + "generated-configs/busybox.config", names)
             self.assertTrue(all(entry.mtime == 17 for entry in archive.getmembers()))

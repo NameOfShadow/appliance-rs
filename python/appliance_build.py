@@ -115,6 +115,22 @@ class Migration:
 
 
 @dataclass(frozen=True)
+class PinnedPythonFile:
+    source: str
+    destination: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class GuestPython:
+    interpreter: PinnedPythonFile
+    files: list[PinnedPythonFile]
+    entrypoint: str
+    uid: int
+    gid: int
+
+
+@dataclass(frozen=True)
 class BuildSpec:
     network: list[DHCP | StaticIPv4] = field(default_factory=list)
     services: list[Service] = field(default_factory=list)
@@ -124,8 +140,12 @@ class BuildSpec:
     storage: Storage | None = None
     identity: Identity | None = None
     migrations: list[Migration] = field(default_factory=list)
+    guest_python: GuestPython | None = None
     version: Literal[1] = field(default=1, init=False)
 
     def emit(self) -> None:
         """Write one spec to stdout for the CLI to validate and build."""
-        print(json.dumps(asdict(self), ensure_ascii=True, sort_keys=True))
+        spec = asdict(self)
+        if self.guest_python is None:
+            del spec["guest_python"]
+        print(json.dumps(spec, ensure_ascii=True, sort_keys=True))

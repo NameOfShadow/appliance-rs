@@ -338,3 +338,102 @@ BuildSpec(network=[StaticIPv4("eth0", "192.0.2.10/24", "192.0.2.1", ["192.0.2.53
     failure(project.build(), "IPv4 prefix");
     assert_eq!(fs::read(output.join("image.iso")).unwrap(), iso);
 }
+
+#[test]
+fn guest_python_build_stages_only_a_verified_musl_inventory() {
+    use std::process::Command;
+
+    let project = Project::new();
+    let compile = |args: &[&str]| {
+        success(
+            Command::new("cc")
+                .current_dir(&project.0)
+                .args(args)
+                .output()
+                .unwrap(),
+        );
+    };
+    fs::write(project.0.join("entry.c"), "void _start(void) {}").unwrap();
+    compile(&[
+        "-nostdlib",
+        "-pie",
+        "-Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1",
+        "-o",
+        "python",
+        "entry.c",
+    ]);
+    compile(&[
+        "-nostdlib",
+        "-shared",
+        "-Wl,-soname,libmissing.so",
+        "-o",
+        "libmissing.so",
+        "entry.c",
+    ]);
+    compile(&[
+        "-nostdlib",
+        "-shared",
+        "-Wl,--no-as-needed",
+        "-L.",
+        "-lmissing",
+        "-o",
+        "extension.so",
+        "entry.c",
+    ]);
+    fs::write(project.0.join("main.py"), "print('hello')\n").unwrap();
+
+    let file = |source: &str, destination: &str| {
+        let output = Command::new("sha256sum")
+            .current_dir(&project.0)
+            .arg(source)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let hash = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        format!("{{ source = {source:?}, destination = {destination:?}, sha256 = {hash:?} }}")
+    };
+    let interpreter = file("python", "/opt/appliance-python/bin/python3");
+    let loader = file("libmissing.so", "/lib/ld-musl-x86_64.so.1");
+    let app = file("main.py", "/opt/appliance-python/app/main.py");
+    let extension = file("extension.so", "/opt/appliance-python/lib/extension.so");
+    let declaration = format!(
+        "{SPEC}\n[spec.guest_python]\nuid = 65534\ngid = 65534\nentrypoint = '/opt/appliance-python/app/main.py'\ninterpreter = {interpreter}"
+    );
+    project.manifest(&format!("{declaration}\nfiles = [{loader}, {app}]"));
+    success(project.build());
+    let root = project.0.join(".appliance/rootfs");
+    assert_eq!(
+        fs::read_to_string(root.join("opt/appliance-python/app/main.py")).unwrap(),
+        "print('hello')\n"
+    );
+    let services = fs::read_to_string(root.join("etc/appliance/services.conf")).unwrap();
+    assert!(services.contains("guest-python restart /opt/appliance-python/bin/python3 -B -s /opt/appliance-python/app/main.py"), "{services}");
+    let options = fs::read_to_string(root.join("etc/appliance/service-options.conf")).unwrap();
+    assert!(
+        options
+            .lines()
+            .any(|line| line == "guest-python identity 65534 65534"),
+        "{options}"
+    );
+
+    project.manifest(&format!(
+        "{declaration}\nfiles = [{loader}, {app}, {extension}]"
+    ));
+    failure(project.build(), "missing guest library libmissing.so");
+    project.manifest(&format!("{declaration}\nfiles = [{loader}, {app}]"));
+    fs::write(project.0.join("main.py"), "tampered").unwrap();
+    failure(project.build(), "guest Python inventory mismatch");
+
+    let static_interpreter = file("elf", "/opt/appliance-python/bin/python3");
+    let declaration = declaration.replace(&interpreter, &static_interpreter);
+    let app = file("main.py", "/opt/appliance-python/app/main.py");
+    project.manifest(&format!("{declaration}\nfiles = [{loader}, {app}]"));
+    failure(
+        project.build(),
+        "requires a dynamically linked x86_64 musl interpreter",
+    );
+}

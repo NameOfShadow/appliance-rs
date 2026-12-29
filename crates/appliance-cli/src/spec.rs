@@ -67,6 +67,157 @@ pub struct Spec {
     identity: Option<Identity>,
     #[serde(default)]
     migrations: Vec<Migration>,
+    guest_python: Option<GuestPython>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuestPython {
+    interpreter: PinnedPythonFile,
+    files: Vec<PinnedPythonFile>,
+    entrypoint: String,
+    uid: u32,
+    gid: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinnedPythonFile {
+    source: String,
+    destination: String,
+    sha256: String,
+}
+
+const PYTHON_HOME: &str = "/opt/appliance-python";
+const PYTHON_PROGRAM: &str = "/opt/appliance-python/bin/python3";
+const PYTHON_SERVICE: &str = "guest-python";
+const MUSL_LOADER: &str = "/lib/ld-musl-x86_64.so.1";
+
+#[derive(Default)]
+pub struct PythonInventory(Vec<(String, String, u32)>);
+
+impl PythonInventory {
+    pub fn verify(&self, root: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (destination, hash, mode) in &self.0 {
+            let mut path = root.to_path_buf();
+            for component in Path::new(destination).strip_prefix("/")?.components() {
+                path.push(component);
+                if fs::symlink_metadata(&path)?.file_type().is_symlink() {
+                    return Err(format!("guest Python symlink at {}", path.display()).into());
+                }
+            }
+            let metadata = fs::metadata(&path)?;
+            if !metadata.is_file()
+                || metadata.permissions().mode() & 0o7777 != *mode
+                || digest(&path)? != *hash
+            {
+                return Err(format!("guest Python inventory mismatch: {destination}").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl GuestPython {
+    fn validate(&self) -> Result<()> {
+        if self.uid == 0 || self.gid == 0 || self.uid == u32::MAX || self.gid == u32::MAX {
+            return Err("spec.guest_python requires a non-root uid and gid".into());
+        }
+        if self.interpreter.destination != PYTHON_PROGRAM {
+            return Err(
+                format!("spec.guest_python interpreter must install at {PYTHON_PROGRAM}").into(),
+            );
+        }
+        let mut destinations = BTreeSet::new();
+        for file in std::iter::once(&self.interpreter).chain(&self.files) {
+            if file.source.is_empty() || !cache::valid_hash(&file.sha256) {
+                return Err("spec.guest_python files require a source and SHA-256 pin".into());
+            }
+            let path = file.destination.as_str();
+            let library = path.strip_prefix("/lib/").is_some_and(|name| {
+                name.starts_with("lib")
+                    && !name.contains('/')
+                    && (name.ends_with(".so") || name.contains(".so."))
+            });
+            if !(path == MUSL_LOADER
+                || library
+                || path
+                    .strip_prefix(PYTHON_HOME)
+                    .is_some_and(|p| p.starts_with('/')))
+                || path[1..].split('/').any(|part| {
+                    matches!(part, "" | "." | "..")
+                        || !part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+                })
+            {
+                return Err(format!("invalid spec.guest_python destination: {path:?}").into());
+            }
+            if !destinations.insert(path) {
+                return Err(format!("spec.guest_python duplicate destination: {path:?}").into());
+            }
+        }
+        if !destinations.contains(MUSL_LOADER) {
+            return Err("spec.guest_python requires a pinned musl loader".into());
+        }
+        if !self.entrypoint.starts_with("/opt/appliance-python/app/")
+            || !self
+                .files
+                .iter()
+                .any(|file| file.destination == self.entrypoint)
+        {
+            return Err("spec.guest_python entrypoint must name a bundled app file".into());
+        }
+        Ok(())
+    }
+
+    fn stage(&self, project: &Project, work: &Path, code: &mut String) -> Result<PythonInventory> {
+        let root = work.join(".guest-python-stage");
+        fs::create_dir(&root)?;
+        let mut inventory = PythonInventory::default();
+        for file in std::iter::once(&self.interpreter).chain(&self.files) {
+            let source = asset(&project.root, work, &file.source, None)?;
+            let staged = root.join(file.destination.trim_start_matches('/'));
+            fs::create_dir_all(staged.parent().unwrap())?;
+            use std::io::Write as _;
+            use std::os::unix::fs::PermissionsExt;
+            let mut from = fs::File::open(source)?;
+            let mut to = fs::File::create_new(&staged)?;
+            std::io::copy(&mut from, &mut to)?;
+            to.flush()?;
+            let mode = if matches!(file.destination.as_str(), PYTHON_PROGRAM | MUSL_LOADER) {
+                0o755
+            } else {
+                0o644
+            };
+            to.set_permissions(fs::Permissions::from_mode(mode))?;
+            let staged = staged
+                .to_str()
+                .ok_or("guest Python stage path is not UTF-8")?;
+            writeln!(
+                code,
+                "    spec = spec.file(RootfsFile::new({staged:?}, {:?}, {mode}));",
+                file.destination
+            )?;
+            inventory
+                .0
+                .push((file.destination.clone(), file.sha256.clone(), mode));
+        }
+        inventory.verify(&root)?;
+        crate::guest::validate_python(
+            &root,
+            PYTHON_PROGRAM,
+            inventory.0.iter().map(|entry| entry.0.as_str()),
+        )?;
+        writeln!(
+            code,
+            r#"    spec = spec.service(ServiceSpec::restart({PYTHON_SERVICE:?}, {PYTHON_PROGRAM:?}).args(["-B", "-s", {:?}]).env("PYTHONHOME", {PYTHON_HOME:?}).working_directory("/opt/appliance-python/app").user({}, {}));"#,
+            self.entrypoint, self.uid, self.gid
+        )?;
+        Ok(inventory)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -235,6 +386,35 @@ impl Spec {
             return Err("spec.version must be 1".into());
         }
         let mut names = BTreeSet::from(["network", "console"]);
+        if let Some(guest_python) = &self.guest_python {
+            guest_python.validate()?;
+            names.insert(PYTHON_SERVICE);
+            for file in &self.files {
+                let path = Path::new(&file.destination);
+                if [PYTHON_HOME, "/etc/ld-musl-x86_64.path"]
+                    .into_iter()
+                    .chain(
+                        guest_python
+                            .files
+                            .iter()
+                            .map(|entry| entry.destination.as_str()),
+                    )
+                    .map(Path::new)
+                    .any(|reserved| path.starts_with(reserved) || reserved.starts_with(path))
+                {
+                    return Err(
+                        format!("guest Python reserved destination: {}", file.destination).into(),
+                    );
+                }
+            }
+            for path in &self.persistent {
+                let path = Path::new(path);
+                let home = Path::new(PYTHON_HOME);
+                if path.starts_with(home) || home.starts_with(path) {
+                    return Err("persistent directory overlaps guest Python".into());
+                }
+            }
+        }
         for service in &self.services {
             if !names.insert(&service.name) {
                 return Err(format!("spec service collision: {:?}", service.name).into());
@@ -243,7 +423,7 @@ impl Spec {
         Ok(())
     }
 
-    fn render(&self, project: &Project, work: &Path) -> Result<String> {
+    fn render(&self, project: &Project, work: &Path) -> Result<(String, PythonInventory)> {
         self.validate_schema()?;
         let name = project.get("name")?;
         let root = project.root.to_str().ok_or("project path is not UTF-8")?;
@@ -368,8 +548,12 @@ impl Spec {
                 list(&storage.devices)
             )?;
         }
+        let inventory = match &self.guest_python {
+            Some(python) => python.stage(project, work, &mut code)?,
+            None => PythonInventory::default(),
+        };
         code.push_str("    appliance_sdk::build::run(spec)?;\n    Ok(())\n}\n");
-        Ok(code)
+        Ok((code, inventory))
     }
 }
 
@@ -479,7 +663,7 @@ impl Identity {
     }
 }
 
-pub fn compile(project: &Project, work: &Path) -> Result<PathBuf> {
+pub fn compile(project: &Project, work: &Path) -> Result<(PathBuf, PythonInventory)> {
     let generated;
     let spec = match &project.manifest.python {
         Some(python) => {
@@ -492,7 +676,7 @@ pub fn compile(project: &Project, work: &Path) -> Result<PathBuf> {
             .as_ref()
             .expect("selected declarative provider"),
     };
-    let code = spec.render(project, work)?;
+    let (code, inventory) = spec.render(project, work)?;
     let bridge = work.join("spec-bridge");
     fs::create_dir(&bridge)?;
     fs::write(bridge.join("main.rs"), code)?;
@@ -505,5 +689,5 @@ pub fn compile(project: &Project, work: &Path) -> Result<PathBuf> {
         .current_dir(&bridge)
         .args(["build", "--release", "--offline", "--target-dir"])
         .arg(&target))?;
-    Ok(target.join("release/appliance-project-spec"))
+    Ok((target.join("release/appliance-project-spec"), inventory))
 }

@@ -72,6 +72,7 @@ pub fn executable(root: &Path, name: &str) -> Result<PathBuf> {
 struct Graph<'a> {
     root: &'a Path,
     checked: BTreeSet<PathBuf>,
+    musl: bool,
 }
 impl Graph<'_> {
     fn program(&mut self, name: &str, depth: usize) -> Result<()> {
@@ -142,7 +143,15 @@ impl Graph<'_> {
                         .and_then(|d| d.get(..length))
                         .and_then(|d| d.strip_suffix(&[0]))
                         .ok_or("invalid ELF interpreter")?;
-                    let loader = executable(self.root, std::str::from_utf8(raw)?)?;
+                    let loader_name = std::str::from_utf8(raw)?;
+                    if self.musl && (library || loader_name != "/lib/ld-musl-x86_64.so.1") {
+                        return Err(format!(
+                            "expected x86_64 musl interpreter: {}",
+                            path.display()
+                        )
+                        .into());
+                    }
+                    let loader = executable(self.root, loader_name)?;
                     if !self.checked.contains(&loader) {
                         self.elf(&loader, &fs::read(&loader)?, true)?;
                     }
@@ -151,19 +160,31 @@ impl Graph<'_> {
                 _ => (),
             }
         }
+        if self.musl && !library && (!interpreter || !dynamic) {
+            return Err(
+                "guest Python requires a dynamically linked x86_64 musl interpreter".into(),
+            );
+        }
         if dynamic && (interpreter || library) {
-            let info = Command::new("readelf")
-                .env("LC_ALL", "C")
-                .args(["-W", "-d"])
-                .arg(path)
-                .output()
-                .map_err(|e| {
-                    format!("install binutils (readelf) to validate dynamic guest binaries: {e}")
-                })?;
+            let mut inspect = Command::new("readelf");
+            inspect.env("LC_ALL", "C").args(["-W", "-d"]);
+            if self.musl {
+                inspect.arg("-V");
+            }
+            let info = inspect.arg(path).output().map_err(|e| {
+                format!("install binutils (readelf) to validate dynamic guest binaries: {e}")
+            })?;
             if !info.status.success() {
                 return Err(format!("cannot inspect {}", path.display()).into());
             }
             let text = String::from_utf8(info.stdout)?;
+            if self.musl && text.lines().any(|line| line.contains("Name: GLIBC_")) {
+                return Err(format!(
+                    "glibc symbol version in guest Python ELF: {}",
+                    path.display()
+                )
+                .into());
+            }
             let mut dirs = vec![];
             let origin = path
                 .parent()
@@ -180,23 +201,53 @@ impl Graph<'_> {
                         .replace("${ORIGIN}", &format!("/{origin}"))
                         .replace("$ORIGIN", &format!("/{origin}"));
                     if dir.starts_with('/') {
-                        dirs.push(dir);
+                        if self.musl {
+                            let mut normalized = PathBuf::from("/");
+                            for part in Path::new(&dir).components().skip(1) {
+                                match part {
+                                    Component::Normal(name) => normalized.push(name),
+                                    Component::CurDir => (),
+                                    Component::ParentDir if normalized.pop() => (),
+                                    _ => {
+                                        return Err(format!(
+                                            "invalid musl library search path {dir:?}"
+                                        )
+                                        .into());
+                                    }
+                                }
+                            }
+                            dirs.push(
+                                normalized
+                                    .to_str()
+                                    .ok_or("non-UTF-8 musl library search path")?
+                                    .to_owned(),
+                            );
+                        } else {
+                            dirs.push(dir);
+                        }
                     }
                 }
             }
-            dirs.extend(
-                [
-                    "/lib",
-                    "/usr/lib",
-                    "/lib64",
-                    "/usr/lib64",
-                    "/lib/x86_64-linux-gnu",
-                    "/usr/lib/x86_64-linux-gnu",
-                ]
-                .map(str::to_string),
-            );
+            if self.musl {
+                dirs.extend(["/lib", "/usr/local/lib", "/usr/lib"].map(str::to_string));
+            } else {
+                dirs.extend(
+                    [
+                        "/lib",
+                        "/usr/lib",
+                        "/lib64",
+                        "/usr/lib64",
+                        "/lib/x86_64-linux-gnu",
+                        "/usr/lib/x86_64-linux-gnu",
+                    ]
+                    .map(str::to_string),
+                );
+            }
             for line in text.lines().filter(|l| l.contains("(NEEDED)")) {
                 let name = bracket(line)?;
+                if self.musl && name.contains('/') && !name.starts_with('/') {
+                    return Err(format!("relative musl library dependency {name:?}").into());
+                }
                 let dep = if name.starts_with('/') {
                     file(self.root, name)?
                 } else {
@@ -224,11 +275,42 @@ fn bracket(line: &str) -> Result<&str> {
         .ok_or("invalid readelf dependency record")?)
 }
 
+pub fn validate_python<'a>(
+    root: &Path,
+    interpreter: &str,
+    inventory: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let mut graph = Graph {
+        root,
+        checked: BTreeSet::new(),
+        musl: true,
+    };
+    let path = executable(root, interpreter)?;
+    graph.elf(&path, &fs::read(&path)?, false)?;
+    for name in inventory.filter(|name| *name != interpreter) {
+        use std::io::Read;
+
+        let path = file(root, name)?;
+        let mut magic = [0; 4];
+        let elf = fs::File::open(&path)?.read_exact(&mut magic).is_ok() && &magic == b"\x7fELF";
+        if elf
+            || name
+                .rsplit('/')
+                .next()
+                .is_some_and(|base| base.ends_with(".so") || base.contains(".so."))
+        {
+            graph.elf(&path, &fs::read(&path)?, true)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn validate(root: &Path, applets: &BTreeSet<String>) -> Result<()> {
     let root = root.canonicalize()?;
     let mut graph = Graph {
         root: &root,
         checked: BTreeSet::new(),
+        musl: false,
     };
     for program in [
         "/init",
@@ -285,6 +367,7 @@ mod tests {
             Graph {
                 root: &root,
                 checked: BTreeSet::new(),
+                musl: false,
             }
             .program(name, 0)
         };

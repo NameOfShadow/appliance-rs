@@ -200,3 +200,26 @@ This measures neither NIC throughput nor firewall performance. The optional
 zerocopy.config supplies prerequisites only. AF_XDP and UMEM require a
 packet engine, frame ownership, driver tests and successful zero-copy binding.
 BPF or a virtual NIC alone cannot demonstrate driver support.
+
+
+## Python runtime client
+
+Bundle [appliance_runtime.py](../python/appliance_runtime.py) with your
+guest application or use it from Python already running inside the appliance.
+The client uses the same `/run/appliance/control.sock` as the Rust SDK. The
+server evaluates the caller's Unix credentials and existing runtime
+permissions. Give each non-root caller only the grants required for its
+operations.
+
+```python
+from appliance_runtime import ControlClient, ServiceAction
+
+control = ControlClient()
+print(control.status("guest-python").state)
+print(control.service_metrics("guest-python"))
+control.control(ServiceAction.RESTART, "guest-python")
+```
+
+A control admission acknowledges the request. Poll status or metrics to
+observe the resulting state. Transport errors propagate as `OSError`.
+Server rejections and malformed replies raise `ControlError`.

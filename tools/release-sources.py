@@ -21,9 +21,10 @@ with tempfile.TemporaryDirectory(prefix="appliance-sources-") as temporary:
                         ignore=shutil.ignore_patterns("target", ".appliance", "__pycache__"))
     for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "README.md", "AGENTS.md", "LICENSE", "THIRD_PARTY.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", ".gitignore", ".gitattributes", "appliance"]:
         shutil.copy2(ROOT / name, project / name)
-    python_sdk = Path("python/appliance_build.py")
-    (project / python_sdk.parent).mkdir()
-    shutil.copy2(ROOT / python_sdk, project / python_sdk)
+    (project / "python").mkdir()
+    for name in ["appliance_build.py", "appliance_runtime.py"]:
+        python_sdk = Path("python") / name
+        shutil.copy2(ROOT / python_sdk, project / python_sdk)
     commit_file = ROOT / "SOURCE_COMMIT"
     commit = commit_file.read_text().strip() if commit_file.is_file() else subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()

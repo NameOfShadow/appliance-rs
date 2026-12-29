@@ -131,15 +131,35 @@ runs once during pre-build preparation. The CLI validates the output and
 uses the resulting spec for both target selection and assembly. Selecting
 the Python provider adds no Python component to the guest.
 
-A guest Python program can explicitly package a target-compatible
-interpreter as a pinned prebuilt command and declare its pinned standard
-library, dependencies, and application files as guest assets. Package and
-test this bundle for Linux x86_64 before building the image. Point a restart
-service at the interpreter, pass the application entry point as an argument,
-and configure the interpreter's library paths for the installed layout.
-Package assembly uses the declared files and performs no guest package
-installation. Native extension compatibility and dependency resolution are
-responsibilities of the bundle producer.
+### Guest Python packaging
+
+Set `[spec.guest_python]` in an inline spec, or pass a `GuestPython`
+to the host provider's `BuildSpec`. Both forms package a pinned, prepared
+x86_64 Linux musl CPython tree. The `guest-python` restart service runs in
+the foreground under the specified nonzero UID and GID.
+
+The declaration requires `interpreter`, `files`, `entrypoint`, `uid`
+and `gid`. Each interpreter or file record has `source`, `destination`
+and `sha256`. Sources are project-relative or use the existing `build:`
+prefix. Install the interpreter at `/opt/appliance-python/bin/python3`,
+the ELF loader at `/lib/ld-musl-x86_64.so.1`, and the application entrypoint
+under `/opt/appliance-python/app`. The remaining inventory goes under
+`/opt/appliance-python`, with optional pinned shared libraries directly under `/lib`. Put the standard
+library and site-packages under the interpreter's normal layout relative to
+that prefix. Use regular files, including an explicit copy wherever a
+runtime package distributes a loader symlink. Bundle third-party notices
+with the other files.
+
+The CLI checks every staged file against its SHA-256 pin and checks the
+interpreter, loader and native libraries with ELF metadata and `readelf`.
+Place dependencies beside the consumer with a suitable embedded runpath or
+in a declared loader search location. Dynamic imports and library behavior
+still need a guest smoke test. The guest starts directly from the bundled
+files with bytecode writes and user site-packages disabled. Package
+resolution and wheel installation happen during bundle preparation.
+
+See the [guest Python example](../examples/guest-python/README.md) for the
+inventory generator and example applications.
 
 ## Guest lifecycle declarations
 
