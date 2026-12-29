@@ -41,3 +41,10 @@ GRUB, xorriso, QEMU, OpenSSL and the host compilers are external host tools.
 They are not embedded in the CLI or backend archive. A built ISO contains GRUB;
 redistributors of an ISO must also provide the corresponding GRUB source and
 notices for the version used. Version 0.1.0 release assets contain no ISO.
+
+Release builds also collect original Cargo license and notice files under
+`licenses/generated/cargo/`. Its `inventory.json` records the locked musl
+runtime dependency candidates for the host CLI and guest init. The inventory
+includes dependencies that optimization may remove. Each entry lists the
+files preserved and any open questions, including alternative license terms
+or unavailable files that require release review.

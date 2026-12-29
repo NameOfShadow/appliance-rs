@@ -56,6 +56,7 @@ fi
 python3 tools/fetch-sources.py
 ./scripts/build/build-busybox.sh
 python3 tools/collect-notices.py
+python3 tools/collect-cargo-notices.py
 if [[ -z "$CI_KERNELS" ]]; then
   for profile in minimal network firewall storage; do
     APPLIANCE_KERNEL_PROFILE="$profile" \
