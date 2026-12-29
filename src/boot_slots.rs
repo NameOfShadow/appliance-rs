@@ -6,6 +6,7 @@
 use crate::signed_update::{
     Manifest, Product, Release, TrustPolicy, UpdateError, bounded_read, copy_verified,
 };
+use crate::update_migration::{Fingerprint, JournalGate, MigrationTarget, journal_gate};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -61,6 +62,8 @@ struct Pending {
     image: Image,
     #[serde(default)]
     attempt: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migration: Option<MigrationTarget>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -72,6 +75,8 @@ struct State {
     highest: Release,
     good: Option<Image>,
     pending: Option<Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmed_migration: Option<Fingerprint>,
 }
 
 impl State {
@@ -91,6 +96,11 @@ impl State {
                     || pending.image.release != self.highest
                     || pending.image.size == 0
                     || pending.image.size == u64::MAX
+                    || pending.migration.as_ref().is_some_and(|target| {
+                        target.schema == self.data_schema
+                            || target.payload != pending.image.sha256
+                            || pending.phase == Phase::Staged
+                    })
             })
         {
             return Err(UpdateError::Slot(
@@ -168,9 +178,10 @@ impl SlotStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        if crate::update_migration::guard_boot(&self.root, &self.policy.product, data_schema)?
-            .is_some()
-        {
+        if !matches!(
+            journal_gate(&self.root, &self.policy.product)?,
+            JournalGate::Absent
+        ) {
             return Err(UpdateError::Slot(
                 "migration history requires the original slot store",
             ));
@@ -182,6 +193,7 @@ impl SlotStore {
             highest: factory,
             good: None,
             pending: None,
+            confirmed_migration: None,
         })
     }
 
@@ -228,6 +240,7 @@ impl SlotStore {
         state.pending = Some(Pending {
             phase: Phase::Staged,
             attempt: None,
+            migration: None,
             image: Image {
                 slot,
                 release: state.highest.clone(),
@@ -255,11 +268,20 @@ impl SlotStore {
         self.save(&state)
     }
 
-    /// Call once per boot before starting the selected system. A consumed but
-    /// unconfirmed attempt falls back, including if power was lost before handoff.
+    /// Call once per boot before starting the selected system. Same-schema
+    /// attempts may fall back. An unconfirmed migration requires restoration.
     pub fn select_for_boot(&self) -> Result<BootSelection, UpdateError> {
+        self.select_for_boot_checked(|_, _| Ok(()))
+    }
+
+    pub fn select_for_boot_checked(
+        &self,
+        check_data: impl FnOnce(u32, Option<Fingerprint>) -> Result<(), UpdateError>,
+    ) -> Result<BootSelection, UpdateError> {
         let _lock = self.lock()?;
-        let mut state = self.load()?;
+        let mut state = self.load_slot_state()?;
+        let (schema, identity) = self.boot_data(&state)?;
+        check_data(schema, identity)?;
         let fallback = match state.pending.as_mut() {
             Some(pending) if pending.phase == Phase::Armed => {
                 let slot = pending.image.slot;
@@ -283,10 +305,16 @@ impl SlotStore {
                             fallback: None,
                         });
                     }
+                    Err(error) if pending.migration.is_some() => return Err(error),
                     Err(_) => Some(Fallback::UnreadableTrial),
                 }
             }
-            Some(pending) if pending.phase == Phase::Attempted => Some(Fallback::UnconfirmedTrial),
+            Some(pending) if pending.phase == Phase::Attempted => {
+                if pending.migration.is_some() {
+                    return Err(UpdateError::MigrationRequired);
+                }
+                Some(Fallback::UnconfirmedTrial)
+            }
             _ => None,
         };
         if fallback.is_some() {
@@ -312,6 +340,10 @@ impl SlotStore {
         let mut state = self.load()?;
         validate_attempt(&state, running, trial)?;
         let pending = state.pending.take().expect("validated attempt");
+        if let Some(target) = pending.migration {
+            state.data_schema = target.schema;
+            state.confirmed_migration = Some(target.transaction);
+        }
         state.good = Some(pending.image);
         self.save(&state)
     }
@@ -324,7 +356,7 @@ impl SlotStore {
     ) -> Result<(), UpdateError> {
         let _lock = self.lock()?;
         let state = self.load()?;
-        if state.data_schema != data_schema {
+        if self.boot_data(&state)?.0 != data_schema {
             return Err(UpdateError::MigrationRequired);
         }
         if let Some(trial) = trial {
@@ -353,27 +385,175 @@ impl SlotStore {
         Ok(file)
     }
 
-    /// Check the migration journal and obtain the expected data-volume identity
-    /// after a transaction. The boot adapter checks it before starting a slot.
-    pub fn guard_data_writes(&self) -> Result<Option<[u8; 32]>, UpdateError> {
-        let _lock = self.lock()?;
-        let state = self.load_slot_state()?;
-        crate::update_migration::guard_boot(&self.root, &state.product, state.data_schema)
+    /// The coordinator checks the journal and selected schema before launching
+    /// userspace. PID 1 repeats the check before mounting data writable.
+    pub fn guarded_data(&self) -> Result<(u32, Option<Fingerprint>), UpdateError> {
+        self.with_data_guard(|schema, identity| Ok((schema, identity)))
     }
 
-    /// The maintenance transaction holds the exclusive store lock.
-    pub(crate) fn migration_source(&self) -> Result<(u32, Release), UpdateError> {
+    pub fn with_data_guard<T>(
+        &self,
+        action: impl FnOnce(u32, Option<Fingerprint>) -> Result<T, UpdateError>,
+    ) -> Result<T, UpdateError> {
+        let _lock = self.lock()?;
+        let (schema, identity) = self.boot_data(&self.load_slot_state()?)?;
+        action(schema, identity)
+    }
+
+    pub fn guard_data_writes(&self) -> Result<Option<Fingerprint>, UpdateError> {
+        Ok(self.guarded_data()?.1)
+    }
+
+    /// All maintenance operations hold the same lock used by slot selection.
+    pub(crate) fn migration_source(
+        &self,
+        transaction: Option<Fingerprint>,
+    ) -> Result<(u32, Release, Option<Fingerprint>), UpdateError> {
         let state = self.load_slot_state()?;
-        if state.pending.is_some() {
-            return Err(UpdateError::Slot("migration requires no pending slot"));
+        if let Some(pending) = &state.pending
+            && pending
+                .migration
+                .as_ref()
+                .is_none_or(|target| Some(target.transaction) != transaction)
+        {
+            return Err(UpdateError::Slot(
+                "migration requires no unrelated pending slot",
+            ));
         }
-        Ok((state.data_schema, state.highest))
+        Ok((state.data_schema, state.highest, state.confirmed_migration))
+    }
+
+    pub(crate) fn arm_migration(
+        &self,
+        source: u32,
+        target: &MigrationTarget,
+        release: Release,
+        size: u64,
+        write: impl FnOnce(&File) -> Result<(), UpdateError>,
+    ) -> Result<(), UpdateError> {
+        let mut state = self.load_slot_state()?;
+        if state.data_schema != source {
+            return Err(UpdateError::MigrationRequired);
+        }
+        if let Some(pending) = &state.pending {
+            if pending.phase == Phase::Armed
+                && pending.migration.as_ref() == Some(target)
+                && pending.image.release == release
+                && pending.image.size == size
+            {
+                self.open_image(&pending.image)?;
+                return Ok(());
+            }
+            return Err(UpdateError::MigrationRequired);
+        }
+        if !release.advances(&state.highest) {
+            return Err(UpdateError::Stale);
+        }
+        let slot = state.good_slot().other();
+        self.replace(slot.image(), write)?;
+        state.highest = release.clone();
+        state.pending = Some(Pending {
+            phase: Phase::Armed,
+            attempt: None,
+            migration: Some(target.clone()),
+            image: Image {
+                slot,
+                release,
+                size,
+                sha256: target.payload,
+            },
+        });
+        self.save(&state)
+    }
+
+    pub(crate) fn clear_migration_trial(
+        &self,
+        transaction: Fingerprint,
+    ) -> Result<(), UpdateError> {
+        let mut state = self.load_slot_state()?;
+        if state.confirmed_migration == Some(transaction) {
+            return Err(UpdateError::MigrationRequired);
+        }
+        if let Some(pending) = &state.pending {
+            if pending
+                .migration
+                .as_ref()
+                .is_none_or(|target| target.transaction != transaction)
+            {
+                return Err(UpdateError::MigrationRequired);
+            }
+            state.pending = None;
+            self.save(&state)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn migration_trial(
+        &self,
+        transaction: Fingerprint,
+    ) -> Result<Option<&'static str>, UpdateError> {
+        let state = self.load_slot_state()?;
+        if state.confirmed_migration == Some(transaction) {
+            return Ok(Some("confirmed"));
+        }
+        Ok(state.pending.as_ref().and_then(|pending| {
+            pending
+                .migration
+                .as_ref()
+                .filter(|target| target.transaction == transaction)?;
+            match pending.phase {
+                Phase::Armed => Some("trial-armed"),
+                Phase::Attempted => Some("trial-attempted"),
+                Phase::Staged => None,
+            }
+        }))
+    }
+
+    pub(crate) fn require_restorable(&self, transaction: Fingerprint) -> Result<(), UpdateError> {
+        let (_, _, confirmed) = self.migration_source(Some(transaction))?;
+        if confirmed == Some(transaction) {
+            return Err(UpdateError::MigrationRequired);
+        }
+        Ok(())
     }
 
     fn load(&self) -> Result<State, UpdateError> {
         let state = self.load_slot_state()?;
-        crate::update_migration::guard_boot(&self.root, &state.product, state.data_schema)?;
+        self.boot_data(&state)?;
         Ok(state)
+    }
+
+    fn boot_data(&self, state: &State) -> Result<(u32, Option<Fingerprint>), UpdateError> {
+        let pending = state
+            .pending
+            .as_ref()
+            .and_then(|slot| slot.migration.as_ref());
+        match journal_gate(&self.root, &state.product)? {
+            JournalGate::Absent if pending.is_none() && state.confirmed_migration.is_none() => {
+                Ok((state.data_schema, None))
+            }
+            JournalGate::Source { schema, identity }
+                if pending.is_none() && state.data_schema == schema =>
+            {
+                Ok((schema, Some(identity)))
+            }
+            JournalGate::Target {
+                source,
+                target,
+                identity,
+            } if state.data_schema == source && pending == Some(&target) => {
+                Ok((target.schema, Some(identity)))
+            }
+            JournalGate::Target {
+                target, identity, ..
+            } if pending.is_none()
+                && state.data_schema == target.schema
+                && state.confirmed_migration == Some(target.transaction) =>
+            {
+                Ok((target.schema, Some(identity)))
+            }
+            _ => Err(UpdateError::MigrationRequired),
+        }
     }
 
     fn load_slot_state(&self) -> Result<State, UpdateError> {

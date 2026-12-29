@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const JOURNAL: &str = "migration.json";
+const INSTALLATION_ID: &str = ".appliance-installation-id";
 const MAX_JOURNAL: u64 = 32 * 1024;
 const MAX_SECONDS: u32 = 24 * 60 * 60;
 const MAX_STEPS: usize = 32;
@@ -48,6 +49,8 @@ pub struct Plan {
     pub target_schema: u32,
     pub target_manifest: Fingerprint,
     pub target_payload: Fingerprint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_policy: Option<Fingerprint>,
     pub data_bytes: u64,
     pub timeout_seconds: u32,
     pub steps: Vec<Step>,
@@ -100,6 +103,9 @@ impl Plan {
 /// before returning success. Keep the volume offline when this handle drops.
 pub trait OfflineAdapter {
     fn quiesce(&mut self, deadline: Instant) -> Result<(Identity, File, u64)>;
+    fn verify_plan(&self, _plan: &Plan) -> Result<()> {
+        Ok(())
+    }
     fn validate(&mut self, image: &File, plan: &Plan, schema: u32, deadline: Instant)
     -> Result<()>;
     fn execute(&mut self, data: &File, step: &Step, deadline: Instant) -> Result<()>;
@@ -242,42 +248,93 @@ fn read_record(root: &Path) -> Result<Option<Record>> {
     };
     let record: Record = serde_json::from_slice(&bounded_read(file, MAX_JOURNAL)?)?;
     record.validate()?;
+    check_installation(root, &record.plan)?;
     Ok(Some(record))
 }
 
-pub(crate) fn guard_boot(
-    root: &Path,
-    product: &Product,
-    schema: u32,
-) -> Result<Option<Fingerprint>> {
-    let Some(record) = read_record(root)? else {
-        return Ok(None);
-    };
-    if &record.plan.identity.product != product
-        || record.plan.source_schema != schema
-        || !matches!(record.phase, Phase::Restored | Phase::Cancelled)
+fn check_installation(root: &Path, plan: &Plan) -> Result<()> {
+    if plan.maintenance_policy.is_some()
+        && bounded_read(private_file(&root.join(INSTALLATION_ID))?, 32)?
+            != plan.identity.installation
     {
-        return Err(UpdateError::MigrationRequired);
+        return Err(UpdateError::Incompatible);
     }
-    Ok(Some(record.plan.identity.data_volume))
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MigrationTarget {
+    pub(crate) transaction: Fingerprint,
+    pub(crate) schema: u32,
+    pub(crate) payload: Fingerprint,
+}
+
+pub(crate) enum JournalGate {
+    Absent,
+    Source {
+        schema: u32,
+        identity: Fingerprint,
+    },
+    Target {
+        source: u32,
+        target: MigrationTarget,
+        identity: Fingerprint,
+    },
+    Blocked,
+}
+
+impl Record {
+    fn target(&self) -> MigrationTarget {
+        MigrationTarget {
+            transaction: self.transaction,
+            schema: self.plan.target_schema,
+            payload: self.plan.target_payload,
+        }
+    }
+}
+
+pub(crate) fn journal_gate(root: &Path, product: &Product) -> Result<JournalGate> {
+    let Some(record) = read_record(root)? else {
+        return Ok(JournalGate::Absent);
+    };
+    if &record.plan.identity.product != product {
+        return Err(UpdateError::Incompatible);
+    }
+    let identity = record.plan.identity.data_volume;
+    let source = record.plan.source_schema;
+    Ok(match record.phase {
+        Phase::Restored | Phase::Cancelled => JournalGate::Source {
+            schema: source,
+            identity,
+        },
+        Phase::TargetVerified => JournalGate::Target {
+            source,
+            target: record.target(),
+            identity,
+        },
+        _ => JournalGate::Blocked,
+    })
 }
 
 /// Hold the same lock as the boot selector and slot-state writers. Only a
-/// trusted offline program may construct a session. ABI 1 has no such command.
+/// trusted offline program may construct a session.
 pub struct Maintenance<'a, A> {
-    _lock: File,
     store: &'a SlotStore,
     backups: PathBuf,
     adapter: A,
     identity: Identity,
     data: File,
     bytes: u64,
+    _lock: File,
 }
 
 impl<'a, A: OfflineAdapter> Maintenance<'a, A> {
     pub fn open(store: &'a SlotStore, backups: &Path, mut adapter: A) -> Result<Self> {
         let lock = store.try_maintenance_lock()?;
-        let (source, _) = store.migration_source()?;
+        let record = read_record(&store.root)?;
+        let (source, _, confirmed) =
+            store.migration_source(record.as_ref().map(|record| record.transaction))?;
         let metadata = fs::symlink_metadata(backups)?;
         // SAFETY: geteuid has no preconditions.
         if !metadata.is_dir()
@@ -311,10 +368,15 @@ impl<'a, A: OfflineAdapter> Maintenance<'a, A> {
             data,
             bytes,
         };
-        if let Some(record) = read_record(&store.root)?
+        if let Some(record) = record
             && (session.identity != record.plan.identity
                 || session.bytes != record.plan.data_bytes
-                || source != record.plan.source_schema)
+                || source
+                    != if confirmed == Some(record.transaction) {
+                        record.plan.target_schema
+                    } else {
+                        record.plan.source_schema
+                    })
         {
             return Err(UpdateError::Incompatible);
         }
@@ -329,16 +391,19 @@ impl<'a, A: OfflineAdapter> Maintenance<'a, A> {
         mut image: File,
     ) -> Result<()> {
         let plan_digest = plan.fingerprint()?;
-        let (source, floor) = self.store.migration_source()?;
+        check_installation(&self.store.root, &plan)?;
+        self.adapter.verify_plan(&plan)?;
+        let (source, floor, confirmed) = self.store.migration_source(None)?;
         if plan.identity != self.identity
             || plan.source_schema != source
             || plan.data_bytes != self.bytes
         {
             return Err(UpdateError::Incompatible);
         }
-        if read_record(&self.store.root)?
-            .is_some_and(|record| !matches!(record.phase, Phase::Cancelled | Phase::Restored))
-        {
+        if read_record(&self.store.root)?.is_some_and(|record| {
+            !(matches!(record.phase, Phase::Cancelled | Phase::Restored)
+                || record.phase == Phase::TargetVerified && confirmed == Some(record.transaction))
+        }) {
             return Err(UpdateError::MigrationRequired);
         }
         let expires_unix_ms = expires(plan.timeout_seconds)?;
@@ -455,6 +520,7 @@ impl<'a, A: OfflineAdapter> Maintenance<'a, A> {
 
     pub fn execute(&mut self) -> Result<()> {
         let mut record = self.record()?;
+        self.adapter.verify_plan(&record.plan)?;
         let deadline = remaining(record.expires_unix_ms)?;
         let (mut next, mut intent_until) = match record.phase {
             Phase::Authorized => (0, None),
@@ -505,6 +571,90 @@ impl<'a, A: OfflineAdapter> Maintenance<'a, A> {
         self.save(&record, deadline)
     }
 
+    /// Publish and arm only the exact signed target verified by this transaction.
+    /// Publishing the image before accepting its release leaves interrupted
+    /// publication retryable. The boot gate requires both durable records.
+    pub fn arm(&mut self, manifest: &[u8], signature: &[u8], image: File) -> Result<()> {
+        let record = self.record()?;
+        if record.phase != Phase::TargetVerified {
+            return Err(UpdateError::MigrationRequired);
+        }
+        let deadline = remaining(record.expires_unix_ms)?;
+        self.adapter.validate(
+            &read_only(&self.data)?,
+            &record.plan,
+            record.plan.target_schema,
+            deadline,
+        )?;
+        let verified = Manifest::verify(manifest, signature, &self.store.policy)?;
+        if verified.manifest().spec.data_schema != record.plan.target_schema
+            || verified.digest() != record.plan.target_payload
+            || Fingerprint::from(Sha256::digest(manifest)) != record.plan.target_manifest
+        {
+            return Err(UpdateError::Incompatible);
+        }
+        if self.backup_digest(&record, deadline)?
+            != record.backup.as_ref().expect("verified backup").digest
+        {
+            return Err(UpdateError::Invalid("migration backup digest mismatch"));
+        }
+        let release = verified.manifest().spec.release.clone();
+        let size = verified.manifest().size;
+        self.store.arm_migration(
+            record.plan.source_schema,
+            &record.target(),
+            release,
+            size,
+            |file| {
+                if copy_exact(&image, file, size, deadline)? != record.plan.target_payload {
+                    return Err(UpdateError::Payload);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    pub fn status(&self) -> Result<Option<&'static str>> {
+        let Some(record) = read_record(&self.store.root)? else {
+            return Ok(None);
+        };
+        Ok(Some(match record.phase {
+            Phase::Prepared => "prepared",
+            Phase::BackupVerified => "backup-verified",
+            Phase::Authorized => "authorized",
+            Phase::Executing { .. } => "executing",
+            Phase::TargetVerified => self
+                .store
+                .migration_trial(record.transaction)?
+                .unwrap_or("target-verified"),
+            Phase::Restoring => "restoring",
+            Phase::Restored => "restored",
+            Phase::Cancelled => "cancelled",
+        }))
+    }
+
+    pub fn restoration_token(&self) -> Result<Fingerprint> {
+        let record = self.restorable_record()?;
+        fingerprint(&(
+            "appliance-migration-restore-v1",
+            record.transaction,
+            record.plan_digest,
+            record.backup,
+        ))
+    }
+
+    fn restorable_record(&self) -> Result<Record> {
+        let record = self.record()?;
+        if !matches!(
+            record.phase,
+            Phase::Executing { .. } | Phase::TargetVerified | Phase::Restoring
+        ) {
+            return Err(UpdateError::MigrationRequired);
+        }
+        self.store.require_restorable(record.transaction)?;
+        Ok(record)
+    }
+
     /// Only a new, bounded recovery attempt can restore after expiry. Validate
     /// the disposable image before overwriting live bytes, then verify the exact
     /// bytes and source reader on the restored device before admitting boot.
@@ -513,13 +663,7 @@ impl<'a, A: OfflineAdapter> Maintenance<'a, A> {
             return Err(UpdateError::Invalid("invalid recovery timeout"));
         }
         let deadline = remaining(expires(timeout_seconds)?)?;
-        let mut record = self.record()?;
-        if !matches!(
-            record.phase,
-            Phase::Executing { .. } | Phase::TargetVerified | Phase::Restoring
-        ) {
-            return Err(UpdateError::MigrationRequired);
-        }
+        let mut record = self.restorable_record()?;
         let digest = record.backup.as_ref().expect("validated backup").digest;
         let copy = self.disposable_restore(&record, digest, deadline)?;
         record.phase = Phase::Restoring;
@@ -539,6 +683,7 @@ impl<'a, A: OfflineAdapter> Maintenance<'a, A> {
                 "restored migration data digest mismatch",
             ));
         }
+        self.store.clear_migration_trial(record.transaction)?;
         record.phase = Phase::Restored;
         self.save(&record, deadline)
     }

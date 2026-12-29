@@ -1,7 +1,8 @@
 use appliance_init::{
     boot_slots::{Slot, SlotStore},
     installed_boot::{
-        Handoff, Installation, guard_legacy_migrations, guard_marker, header, set_cloexec,
+        Handoff, Installation, ext4_volume_id, guard_legacy_migrations, guard_marker, header,
+        set_cloexec,
     },
     signed_update::{MAX_MANIFEST_BYTES, Release, UpdateError, bounded_read},
 };
@@ -103,7 +104,7 @@ fn boot() -> Result<()> {
         return Err(UpdateError::Slot("operator selected offline recovery"));
     }
     let Coordinator {
-        installation,
+        mut installation,
         factory,
     } = read_json(File::open(COORDINATOR)?)?;
     installation.validate()?;
@@ -142,10 +143,13 @@ fn boot() -> Result<()> {
         store.initialize(factory, installation.data_schema)?;
     }
     let store = store(&installation)?;
-    if let Some(identity) = store.guard_data_writes()? {
-        preflight_data(&installation, Some(identity))?;
-    }
-    let selection = store.select_for_boot()?;
+    let selection = store.select_for_boot_checked(|schema, identity| {
+        installation.data_schema = schema;
+        if identity.is_some() {
+            preflight_data(&installation, identity)?;
+        }
+        Ok(())
+    })?;
     if let Some(reason) = selection.fallback {
         eprintln!("appliance-init: installed fallback: {reason:?}");
     }
@@ -291,7 +295,7 @@ fn start_watchdog() -> Result<File> {
 }
 
 pub fn reboot() -> ! {
-    eprintln!("appliance-init: rebooting for installed slot fallback");
+    eprintln!("appliance-init: rebooting after installed trial failure");
     // The timeout path must avoid blocking on unresponsive persistent storage.
     // SAFETY: PID 1 invokes the Linux restart command.
     unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_RESTART) };
@@ -361,6 +365,15 @@ fn guard_data_markers(schema: u32, identity: Option<[u8; 32]>) -> Result<()> {
 }
 
 fn preflight_data(config: &Installation, identity: Option<[u8; 32]>) -> Result<()> {
+    if let Some(identity) = identity {
+        let raw = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&config.data_device)?;
+        if !raw.metadata()?.file_type().is_block_device() || ext4_volume_id(&raw)? != identity {
+            return Err(UpdateError::Incompatible);
+        }
+    }
     mount(
         &config.data_device,
         "/data",
@@ -433,14 +446,14 @@ impl Runtime {
 
     pub fn mount_data(&self) -> Result<()> {
         let config = &self.handoff.installation;
-        let store = store(config)?;
-        let identity = store.guard_data_writes()?;
-        preflight_data(config, identity)?;
-        if store.guard_data_writes()? != identity {
-            return Err(UpdateError::MigrationRequired);
-        }
-        mount(&config.data_device, "/data", Some("ext4"), DATA_FLAGS, None)?;
-        guard_data_markers(config.data_schema, identity)
+        store(config)?.with_data_guard(|schema, identity| {
+            if schema != config.data_schema {
+                return Err(UpdateError::MigrationRequired);
+            }
+            preflight_data(config, identity)?;
+            mount(&config.data_device, "/data", Some("ext4"), DATA_FLAGS, None)?;
+            guard_data_markers(schema, identity)
+        })
     }
 
     pub fn requires_service(&self, name: &str) -> bool {

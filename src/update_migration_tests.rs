@@ -167,6 +167,7 @@ impl Fixture {
             target_schema: 8,
             target_manifest: Sha256::digest(&manifest).into(),
             target_payload: Sha256::digest(IMAGE).into(),
+            maintenance_policy: None,
             data_bytes: DATA.len() as u64,
             timeout_seconds: 120,
             steps: vec![
@@ -482,5 +483,163 @@ fn changed_source_and_expired_intent_cannot_execute() {
     assert!(session.adapter.executed.is_empty());
     session.restore(30).unwrap();
     drop(session);
+    f.assert_source();
+}
+
+fn arm_target(f: &Fixture, session: &mut Maintenance<'_, Adapter<'_>>) {
+    session
+        .arm(&f.manifest, &f.signature, File::open(&f.target).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn verified_target_requires_explicit_arm_and_an_exact_health_receipt() {
+    let f = Fixture::new();
+    let mut session = f.session(Options::default()).unwrap();
+    f.authorize(&mut session);
+    session.execute().unwrap();
+    drop(session);
+    f.assert_blocked();
+
+    let mut session = f.session(Options::default()).unwrap();
+    let mut altered = IMAGE.to_vec();
+    *altered.last_mut().unwrap() ^= 1;
+    fs::write(&f.target, altered).unwrap();
+    assert!(matches!(
+        session.arm(&f.manifest, &f.signature, File::open(&f.target).unwrap()),
+        Err(UpdateError::Payload)
+    ));
+    assert_eq!(f.store.migration_source(None).unwrap().1.sequence, 2);
+    fs::write(&f.target, IMAGE).unwrap();
+    arm_target(&f, &mut session);
+    arm_target(&f, &mut session);
+    assert_eq!(session.status().unwrap(), Some("trial-armed"));
+    drop(session);
+
+    assert_eq!(
+        f.store.guarded_data().unwrap(),
+        (8, Some(f.plan.identity.data_volume))
+    );
+    assert!(
+        f.store
+            .select_for_boot_checked(|schema, identity| {
+                assert_eq!(schema, 8);
+                assert_eq!(identity, Some(f.plan.identity.data_volume));
+                Err(UpdateError::Incompatible)
+            })
+            .is_err()
+    );
+    assert_eq!(
+        f.session(Options::default()).unwrap().status().unwrap(),
+        Some("trial-armed")
+    );
+    let selection = f.store.select_for_boot().unwrap();
+    let trial = selection.trial.unwrap();
+    assert_eq!(selection.slot, Slot::B);
+    assert!(f.store.validate_running(Slot::B, Some(&trial), 8).is_ok());
+    assert!(f.store.validate_running(Slot::B, Some(&trial), 7).is_err());
+    assert!(f.store.validate_running(Slot::A, None, 7).is_err());
+    assert!(f.store.confirm_healthy(Slot::A, &trial).is_err());
+    f.store.confirm_healthy(Slot::B, &trial).unwrap();
+    let boot = f.store.select_for_boot().unwrap();
+    assert_eq!(boot.slot, Slot::B);
+    assert!(boot.trial.is_none());
+    assert_eq!(f.store.status().unwrap().data_schema, 8);
+    assert_eq!(f.store.status().unwrap().highest_accepted.sequence, 3);
+    let mut session = f.session(Options::default()).unwrap();
+    assert_eq!(session.status().unwrap(), Some("confirmed"));
+    assert!(session.restore(30).is_err());
+    assert_eq!(fs::read(&f.data).unwrap()[0], 8);
+}
+
+#[test]
+fn a_failed_target_trial_enters_recovery_and_restore_retains_its_release_floor() {
+    let f = Fixture::new();
+    let mut session = f.session(Options::default()).unwrap();
+    f.authorize(&mut session);
+    session.execute().unwrap();
+    let restoration = session.restoration_token().unwrap();
+    arm_target(&f, &mut session);
+    drop(session);
+    assert_eq!(f.store.select_for_boot().unwrap().slot, Slot::B);
+    assert!(matches!(
+        f.store.select_for_boot(),
+        Err(UpdateError::MigrationRequired)
+    ));
+
+    let session = f.session(Options::default()).unwrap();
+    assert_eq!(session.status().unwrap(), Some("trial-attempted"));
+    assert_eq!(session.restoration_token().unwrap(), restoration);
+    // A cut during restore leaves target and source unavailable even if the
+    // bytes happen to be there already.
+    let mut record = session.record().unwrap();
+    record.phase = Phase::Restoring;
+    session
+        .save(&record, Instant::now() + Duration::from_secs(30))
+        .unwrap();
+    fs::write(&f.data, DATA).unwrap();
+    drop(session);
+    f.assert_blocked();
+
+    f.session(Options::default()).unwrap().restore(30).unwrap();
+    let boot = f.store.select_for_boot().unwrap();
+    assert_eq!(boot.slot, Slot::A);
+    assert!(boot.trial.is_none());
+    assert_eq!(fs::read(&f.data).unwrap(), DATA);
+    assert_eq!(f.store.status().unwrap().highest_accepted.sequence, 3);
+    assert!(matches!(
+        f.store.stage(Slot::A, &f.manifest, &f.signature, IMAGE),
+        Err(UpdateError::Stale)
+    ));
+}
+
+#[test]
+fn tampered_or_missing_target_payload_never_opens_the_source_slot() {
+    let f = Fixture::new();
+    let mut session = f.session(Options::default()).unwrap();
+    f.authorize(&mut session);
+    session.execute().unwrap();
+    arm_target(&f, &mut session);
+    drop(session);
+    fs::write(f.store.root.join("slot-b.img"), b"corrupt image").unwrap();
+    assert!(f.store.select_for_boot().is_err());
+    f.session(Options::default()).unwrap().restore(30).unwrap();
+    assert_eq!(f.store.select_for_boot().unwrap().slot, Slot::A);
+    assert_eq!(f.store.status().unwrap().highest_accepted.sequence, 3);
+}
+
+#[test]
+fn production_plan_requires_the_provisioned_system_identity() {
+    let f = Fixture::new();
+    let mut plan = f.plan.clone();
+    plan.maintenance_policy = Some([4; 32]);
+    let prepare = |session: &mut Maintenance<'_, Adapter<'_>>| {
+        session.prepare(
+            plan.clone(),
+            &f.manifest,
+            &f.signature,
+            File::open(&f.target).unwrap(),
+        )
+    };
+    let mut session = f.session(Options::default()).unwrap();
+    assert!(prepare(&mut session).is_err());
+
+    let identity = f.store.root.join(INSTALLATION_ID);
+    new_private_file(&identity)
+        .unwrap()
+        .write_all(&[9; 32])
+        .unwrap();
+    assert!(matches!(
+        prepare(&mut session),
+        Err(UpdateError::Incompatible)
+    ));
+    fs::write(&identity, plan.identity.installation).unwrap();
+    prepare(&mut session).unwrap();
+    session.cancel().unwrap();
+    drop(session);
+
+    fs::write(&identity, [9; 32]).unwrap();
+    f.assert_blocked();
+    fs::write(&identity, plan.identity.installation).unwrap();
     f.assert_source();
 }

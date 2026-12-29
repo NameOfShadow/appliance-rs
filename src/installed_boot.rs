@@ -3,7 +3,10 @@
 use crate::boot_slots::{Slot, SlotStore, Trial};
 use crate::signed_update::{TrustPolicy, UpdateError};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::fs::FileExt;
 
 pub const ABI: u32 = 1;
 pub const HEADER_SIZE: usize = 12;
@@ -93,6 +96,18 @@ pub fn guard_marker(mut input: impl Read, schema: u32) -> Result<(), UpdateError
         return Err(UpdateError::MigrationRequired);
     }
     Ok(())
+}
+
+/// Identify the ext4 volume independently of the provisioning marker.
+pub fn ext4_volume_id(image: &File) -> Result<[u8; 32], UpdateError> {
+    let mut superblock = [0; 120];
+    image.read_exact_at(&mut superblock, 1024)?;
+    if superblock[56..58] != [0x53, 0xef] || superblock[104..120] == [0; 16] {
+        return Err(UpdateError::Invalid(
+            "expected an ext4 volume with a provisioned UUID",
+        ));
+    }
+    Ok(Sha256::digest(&superblock[104..120]).into())
 }
 
 pub fn guard_legacy_migrations(input: impl Read) -> Result<(), UpdateError> {
