@@ -70,35 +70,18 @@ A native Debian host build and workload remain part of acceptance. Debian
 userspace compilation and NixOS-built images booted in a VM provide separate
 evidence.
 
-### Private diagnostics
+### QEMU diagnostics
 
-GitHub Actions artifacts are downloadable by signed-in readers of a repository.
-The build encrypts QEMU diagnostics before uploading the separate
-`appliance-rs-qemu-diagnostics` artifact, including when QEMU fails and
-diagnostics are available. Keep the private key off GitHub and out of the
-checkout. Set the `RELEASE_DIAGNOSTICS_CERT` repository variable to its public
-PEM certificate before the manual build.
+`Release Build` uploads a separate `appliance-rs-qemu-diagnostics` workflow
+artifact when a QEMU summary is available, including on test failure. The
+summary contains only fixed test phases and results. It carries no guest
+output, credentials or local paths. GitHub Actions artifacts are available
+to signed-in repository readers, including on public repositories.
 
-To create a local key and configure the variable:
-
-```sh
-umask 077
-cert_dir="$HOME/.config/appliance-rs/release-diagnostics"
-mkdir -p "$cert_dir"
-openssl req -x509 -newkey rsa:3072 -days 365 -subj '/CN=Appliance RS CI diagnostics' \
-  -keyout "$cert_dir/key.pem" -out "$cert_dir/cert.pem"
-gh variable set RELEASE_DIAGNOSTICS_CERT --body "$(cat "$cert_dir/cert.pem")"
-```
-
-Use the matching certificate and private key for the downloaded diagnostic:
-
-```sh
-openssl cms -decrypt -binary -inform DER -in qemu-diagnostics.tar.gz.cms \
-  -recip "$cert_dir/cert.pem" -inkey "$cert_dir/key.pem" -out qemu-diagnostics.tar.gz
-```
-
-Local builds write plaintext diagnostics under `dist/release-diagnostics/<version>/`.
-The public artifact, manifest and checksums contain release assets only.
+The test generates an ephemeral password for its disposable guest. Raw
+serial and command output stay on the runner. Local builds put them under
+`dist/release-diagnostics/<version>/`. The public release bundle, manifest
+and checksums contain release assets only.
 
 For VM changes, test a fresh project with an isolated cache and VM. Boot the
 ISO in VirtualBox, write a marker to `/data`, run `appliance stop --timeout 20`

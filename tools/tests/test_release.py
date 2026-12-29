@@ -188,6 +188,37 @@ class ReleaseSources(unittest.TestCase):
                 self.assertIn("Unexpected release asset set", result.stderr)
                 path.unlink()
 
+    def test_qemu_summary_ignores_guest_output_and_fixture_password(self):
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        mke2fs = binaries / "mke2fs"
+        mke2fs.write_text("#!/bin/sh\nexit 0\n")
+        mke2fs.chmod(0o755)
+        qemu = binaries / "fake-qemu"
+        qemu.write_text(f"""#!{sys.executable}
+import sys
+
+print("New password: ", flush=True)
+password = sys.stdin.buffer.readline().rstrip(b"\\n")
+assert len(password) == 32
+sys.stdout.buffer.write(password + b" /private/fixture/path Confirm password: ")
+sys.stdout.buffer.flush()
+""")
+        qemu.chmod(0o755)
+        report = self.root / "qemu-summary.txt"
+        result = subprocess.run(
+            [sys.executable, ROOT / "tools/check-qemu.py", "--project", self.root,
+             "--kernel", self.root / "unused-kernel", "--log", self.root / "serial.log",
+             "--summary", report],
+            env=dict(os.environ, QEMU=str(qemu), PATH=str(binaries) + os.pathsep + os.environ["PATH"]),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("guest echoed a test credential", result.stderr)
+        self.assertNotIn("/private/fixture/path", result.stderr)
+        self.assertEqual(report.read_text(), "Preparing QEMU and a disposable data disk.\n"
+                         "Primary profile: enrollment, services, networking and shutdown.\n")
+
     def test_release_publication_checks_assets_and_preserves_public_releases(self):
         script = self.root / "scripts/build/publish-release.sh"
         script.parent.mkdir(parents=True, exist_ok=True)

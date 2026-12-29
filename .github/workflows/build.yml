@@ -22,30 +22,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  preflight:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check the diagnostics recipient
-        env:
-          CERT: ${{ vars.RELEASE_DIAGNOSTICS_CERT }}
-        run: |
-          if [[ -z "$CERT" ]]; then
-            echo 'Set the RELEASE_DIAGNOSTICS_CERT repository variable before building releases.' >&2
-            exit 1
-          fi
-          printf '%s\n' "$CERT" > "$RUNNER_TEMP/recipient.pem"
-          openssl x509 -in "$RUNNER_TEMP/recipient.pem" -checkend 0 -noout
-          printf 'recipient check' | openssl cms -encrypt -binary -aes-256-gcm -outform DER \
-            -out /dev/null "$RUNNER_TEMP/recipient.pem"
-
   quality:
-    needs: preflight
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci.yml
 
   kernels:
-    needs: preflight
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -109,28 +91,13 @@ jobs:
           ./scripts/build/release.sh --ci-kernels "$RUNNER_TEMP/release-kernels"
           version=$(python3 tools/check-version.py)
           echo "asset-path=dist/releases/$version/" >> "$GITHUB_OUTPUT"
-      - name: Encrypt QEMU diagnostics
-        id: diagnostics
+      - name: Upload QEMU validation summary
         if: always()
-        env:
-          CERT: ${{ vars.RELEASE_DIAGNOSTICS_CERT }}
-        run: |
-          diagnostics="$RUNNER_TEMP/release-diagnostics"
-          if [[ ! -s "$diagnostics/qemu-check-output.log" && ! -s "$diagnostics/qemu-check.log" ]]; then
-            exit 0
-          fi
-          printf '%s\n' "$CERT" > "$RUNNER_TEMP/recipient.pem"
-          tar -czf - -C "$diagnostics" . | openssl cms -encrypt -binary -aes-256-gcm -outform DER \
-            -out "$RUNNER_TEMP/qemu-diagnostics.tar.gz.cms" "$RUNNER_TEMP/recipient.pem"
-          echo "path=$RUNNER_TEMP/qemu-diagnostics.tar.gz.cms" >> "$GITHUB_OUTPUT"
-      - name: Upload encrypted QEMU diagnostics
-        if: always() && steps.diagnostics.outputs.path != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: appliance-rs-qemu-diagnostics
-          path: ${{ steps.diagnostics.outputs.path }}
-          if-no-files-found: error
-          compression-level: 0
+          path: ${{ runner.temp }}/release-diagnostics/qemu-summary.txt
+          if-no-files-found: ignore
           overwrite: true
           retention-days: 7
       - name: Upload validated release assets

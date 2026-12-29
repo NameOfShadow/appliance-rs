@@ -124,16 +124,20 @@ python3 tools/prepare-runtime.py "$WORK/runtime-check" "$VERSION" "$BACKEND_HASH
 )
 DIAGNOSTICS="${APPLIANCE_RELEASE_DIAGNOSTICS_DIR:-$ROOT/dist/release-diagnostics/$VERSION}"
 mkdir -p "$DIAGNOSTICS"
+: > "$DIAGNOSTICS/qemu-summary.txt"
 if ! python3 tools/check-qemu.py --project "$WORK/runtime-check" \
   --log "$DIAGNOSTICS/qemu-check.log" \
+  --summary "$DIAGNOSTICS/qemu-summary.txt" \
   --kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-firewall-bzImage" \
   --extra-kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-minimal-bzImage" \
   --extra-kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-network-bzImage" \
   --extra-kernel "$INSTALLED_BACKEND/dist/appliance-linux-7.3.11-storage-bzImage" \
   > "$DIAGNOSTICS/qemu-check-output.log" 2>&1; then
-  echo "QEMU validation failed. Diagnostics: $DIAGNOSTICS" >&2
+  echo "QEMU validation failed." >> "$DIAGNOSTICS/qemu-summary.txt"
+  echo "QEMU validation failed. See the QEMU validation summary." >&2
   exit 1
 fi
+echo "QEMU validation passed." >> "$DIAGNOSTICS/qemu-summary.txt"
 echo "QEMU validation passed. Diagnostics: $DIAGNOSTICS"
 python3 tools/release-manifest.py "$WORK/assets"
 mkdir -p "$(dirname "$OUTPUT")"

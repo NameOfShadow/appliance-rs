@@ -5,7 +5,18 @@ parser.add_argument("--project",type=Path,required=True,help="built runtime-chec
 parser.add_argument("--kernel",type=Path,required=True)
 parser.add_argument("--extra-kernel",type=Path,action="append",default=[],help="also boot this profile and check persistence, DHCP and ACPI")
 parser.add_argument("--log",type=Path,help="serial diagnostic log outside the release assets")
+parser.add_argument("--summary",type=Path,help="append test phase markers without guest output or paths")
 args=parser.parse_args()
+
+
+def note(message):
+    if args.summary is not None:
+        with args.summary.open("a", encoding="utf-8") as report:
+            print(message, file=report)
+
+
+note("Preparing QEMU and a disposable data disk.")
+
 VA=args.project.resolve()
 KERNEL=args.kernel.resolve()
 QEMU=os.environ.get("QEMU") or shutil.which("qemu-system-x86_64")
@@ -91,6 +102,7 @@ class Guest:
   print(checked.stdout.decode(errors='replace'));log.write(checked.stdout);log.flush()
   checked.check_returncode()
   return text
+note("Primary profile: enrollment, services, networking and shutdown.")
 g=Guest(enroll=True)
 try:
  g.login()
@@ -119,6 +131,7 @@ try:
  assert text.index('service leaf exited') < text.index('service gate-a exited')
  assert text.index('service leaf exited') < text.index('service gate-b exited')
 finally:g.close()
+note("Primary profile: verifying persistence after restart.")
 g=Guest()
 try:
  g.login()
@@ -129,13 +142,16 @@ try:
  text=g.command('echo acpi-persisted > /opt/platform/state/acpi.txt','ACPI_WRITE');print(text)
  g.acpi_poweroff()
 finally:g.close()
+note("Primary profile: verifying data after ACPI shutdown.")
 g=Guest()
 try:
  g.login()
  text=g.command('cat /opt/platform/state/acpi.txt; cat /srv/migration-count','ACPI_PERSIST');print(text);assert 'acpi-persisted\r\n' in text;assert text.count('applied\r\n')==1
  g.acpi_poweroff()
 finally:g.close()
-for kernel in args.extra_kernel:
+note("Primary profile passed.")
+for index,kernel in enumerate(args.extra_kernel,1):
+ note(f"Additional profile {index}: boot, persistence, networking and shutdown.")
  g=Guest(kernel.resolve())
  try:
   g.login()
@@ -144,5 +160,6 @@ for kernel in args.extra_kernel:
   assert '10.0.2.15' in text
   g.acpi_poweroff()
  finally:g.close()
+ note(f"Additional profile {index} passed.")
 log.close();work.cleanup()
 print('QEMU integration passed: services, DHCP, persistence, migrations, ACPI shutdown and data after restart.')
