@@ -705,3 +705,34 @@ fn typed_project_scaffolds_components_without_editing_registrations() {
     assert!(root.0.join("my-appliance/system.rs").is_file());
     assert!(!cli(&root, &["new", "--sdk", "python"]).status.success());
 }
+
+#[test]
+fn run_and_stop_reject_bad_arguments_before_loading_a_project() {
+    let root = Folder::new();
+    for (args, error) in [
+        (
+            &["run", "--provider"][..],
+            "--provider requires virtualbox or qemu",
+        ),
+        (&["run", "--enroll"], "--enroll requires an account name"),
+        (
+            &["run", "--enroll", "root"],
+            "invalid enrollment account name",
+        ),
+        (
+            &["run", "--enroll", "owner", "--enroll", "other"],
+            "usage: appliance run",
+        ),
+        (&["stop", "--timeout"], "--timeout requires seconds"),
+        (
+            &["stop", "--timeout", "301", "--timeout", "20"],
+            "shutdown timeout must be at most 300 seconds",
+        ),
+        (&["stop", "--provider"], "usage: appliance stop"),
+    ] {
+        let output = cli(&root, args);
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(error), "{args:?}: {stderr}");
+    }
+}

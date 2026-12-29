@@ -1223,65 +1223,9 @@ fn dispatch() -> Result<()> {
         "doctor" => host::doctor(&args[1..]),
         "prepare" => {let p=Project::load()?;let root=prepare(&p)?;ui::line("OK",format!("SDK ready at {}",root.join("crates/appliance-sdk").display()));ui::line("Next","appliance build");Ok(())},
         "build" => {let options=Options::parse(&args[1..],false)?;build(&Project::load()?,options)}
-        "run" => {
-            let mut provider = "virtualbox";
-            let mut recreate = false;
-            let mut development = false;
-            let mut headless = false;
-            let mut enroll = None;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--headless" => {
-                        headless = true;
-                        i += 1;
-                    }
-                    "--dev-exec" => {
-                        development = true;
-                        i += 1;
-                    }
-                    "--enroll" if enroll.is_none() => {
-                        let account = args.get(i + 1).ok_or("--enroll requires an account name")?;
-                        if account.len() > 32 || account == "root"
-                            || !account.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                            || !account.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
-                        {
-                            return Err("invalid enrollment account name".into());
-                        }
-                        enroll = Some(account.as_str());
-                        i += 2;
-                    }
-                    "--recreate" => {
-                        recreate = true;
-                        i += 1;
-                    }
-                    "--provider" => {
-                        provider = args
-                            .get(i + 1)
-                            .ok_or("--provider requires virtualbox or qemu")?;
-                        i += 2;
-                    }
-                    _ => {
-                        return Err(
-                            "usage: appliance run [--provider virtualbox|qemu] [--recreate]".into(),
-                        );
-                    }
-                }
-            }
-            let p = Project::load()?;
-            ui::line("Start",format!("{} via {provider}",p.get("name")?));
-            match provider {
-                "virtualbox" => { virtualbox::start(&p,recreate,headless,development,enroll)?;ui::line("OK","VirtualBox started");ui::line("Next","appliance stop --timeout 20");Ok(()) },
-                "qemu" => { qemu(&p, development, enroll)?; ui::line("OK","QEMU exited");Ok(()) },
-                _=>Err("unknown VM provider".into()),
-            }
-        }
+        "run" => run_command(&args[1..]),
         "remove" => vm_configure(&Project::load()?, "remove", false, false),
-        "stop" => {
-            let mut force=false;let mut timeout=10;let mut i=1;
-            while i<args.len(){match args[i].as_str(){"--force"=>{force=true;i+=1;},"--timeout"=>{timeout=args.get(i+1).ok_or("--timeout requires seconds")?.parse()?;if timeout>300{return Err("shutdown timeout must be at most 300 seconds".into());}i+=2;},_=>return Err("usage: appliance stop [--force] [--timeout SECONDS]".into())}}
-            stop(&Project::load()?,force,timeout)
-        }
+        "stop" => stop_command(&args[1..]),
         "release" if args.len() == 2 || (args.len() == 4 && args[2] == "--sign-key") => {
             release(&Project::load()?, &args[1], args.get(3).map(String::as_str))
         }
@@ -1298,4 +1242,78 @@ fn dispatch() -> Result<()> {
         }
         other => Err(format!("unknown command: {other}. See appliance --help").into()),
     }
+}
+
+fn run_command(args: &[String]) -> Result<()> {
+    let mut provider = "virtualbox";
+    let mut recreate = false;
+    let mut development = false;
+    let mut headless = false;
+    let mut enroll = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(option) = args.next() {
+        match option {
+            "--headless" => headless = true,
+            "--dev-exec" => development = true,
+            "--enroll" if enroll.is_none() => {
+                let account = args.next().ok_or("--enroll requires an account name")?;
+                if account.len() > 32
+                    || account == "root"
+                    || !account
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_lowercase)
+                    || !account.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte)
+                    })
+                {
+                    return Err("invalid enrollment account name".into());
+                }
+                enroll = Some(account);
+            }
+            "--recreate" => recreate = true,
+            "--provider" => {
+                provider = args
+                    .next()
+                    .ok_or("--provider requires virtualbox or qemu")?
+            }
+            _ => {
+                return Err("usage: appliance run [--provider virtualbox|qemu] [--recreate]".into());
+            }
+        }
+    }
+    let project = Project::load()?;
+    ui::line("Start", format!("{} via {provider}", project.get("name")?));
+    match provider {
+        "virtualbox" => {
+            virtualbox::start(&project, recreate, headless, development, enroll)?;
+            ui::line("OK", "VirtualBox started");
+            ui::line("Next", "appliance stop --timeout 20");
+        }
+        "qemu" => {
+            qemu(&project, development, enroll)?;
+            ui::line("OK", "QEMU exited");
+        }
+        _ => return Err("unknown VM provider".into()),
+    }
+    Ok(())
+}
+
+fn stop_command(args: &[String]) -> Result<()> {
+    let mut force = false;
+    let mut timeout = 10;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(option) = args.next() {
+        match option {
+            "--force" => force = true,
+            "--timeout" => {
+                timeout = args.next().ok_or("--timeout requires seconds")?.parse()?;
+                if timeout > 300 {
+                    return Err("shutdown timeout must be at most 300 seconds".into());
+                }
+            }
+            _ => return Err("usage: appliance stop [--force] [--timeout SECONDS]".into()),
+        }
+    }
+    stop(&Project::load()?, force, timeout)
 }
