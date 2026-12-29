@@ -113,6 +113,15 @@ impl Service {
             self.state
         }
     }
+    pub fn installation_ready(&self) -> bool {
+        self.phase() == Phase::Ready
+            && self
+                .options
+                .health_file
+                .as_ref()
+                .is_some_and(|path| path.starts_with("/run/"))
+    }
+
     pub fn restarts(&self) -> u64 {
         self.starts.saturating_sub(1)
     }

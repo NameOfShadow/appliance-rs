@@ -19,6 +19,7 @@ use supervision::Service;
 mod access;
 mod dev_exec;
 mod guest_lifecycle_runtime;
+mod installed_boot_runtime;
 mod journal;
 mod metrics;
 mod network;
@@ -84,7 +85,8 @@ fn mount_with_flags(
     }
 }
 
-fn mount_persistent_paths() {
+fn mount_persistent_paths() -> bool {
+    let mut ready = true;
     STORAGE_MOUNTED.store(true, Ordering::SeqCst);
     let _ = fs::create_dir_all("/run/lock");
     for (source, target) in [
@@ -105,17 +107,18 @@ fn mount_persistent_paths() {
             .and_then(|()| fs::create_dir_all(target))
             .and_then(|()| bind_mount(source, target));
         if let Err(error) = result {
+            ready = false;
             eprintln!("appliance-init: cannot persist {target} from {source}: {error}");
         } else {
             println!("appliance-init: persistent {target} backed by {source}");
         }
     }
 
-    mount_application_data();
+    ready &= mount_application_data();
     let config_dir = "/data/etc/appliance";
     if let Err(error) = fs::create_dir_all(config_dir) {
         eprintln!("appliance-init: cannot create persistent config directory: {error}");
-        return;
+        return false;
     }
     for name in ["network.conf", "services.conf", "service-options.conf"] {
         let source = format!("{config_dir}/{name}");
@@ -126,27 +129,35 @@ fn mount_persistent_paths() {
         if !std::path::Path::new(&source).exists()
             && let Err(error) = fs::copy(&target, &source)
         {
+            ready = false;
             eprintln!("appliance-init: cannot seed persistent {name}: {error}");
             continue;
         }
         if let Err(error) = bind_mount(&source, &target) {
+            ready = false;
             eprintln!("appliance-init: cannot persist {target}: {error}");
         } else {
             println!("appliance-init: persistent {target} backed by {source}");
         }
     }
+    ready
 }
 
-fn mount_application_data() {
+fn mount_application_data() -> bool {
+    let mut ready = true;
     // Runtime uses the same path validation as image generation.
     let text = fs::read_to_string("/etc/appliance/persistent.conf").unwrap_or_default();
     let mut spec = appliance_sdk::ApplianceSpec::new("validate");
     for path in text.lines().filter(|l| !l.is_empty()) {
+        if std::path::Path::new(path).starts_with("/.appliance-system") {
+            eprintln!("appliance-init: persistent path overlaps installed system volume");
+            return false;
+        }
         spec = spec.persistent_directory(path);
     }
     if let Err(e) = spec.validate() {
         eprintln!("appliance-init: invalid persistent paths: {e}");
-        return;
+        return false;
     }
     for target in text.lines().filter(|l| !l.is_empty()) {
         let source = format!("/data/application{}", target);
@@ -167,9 +178,11 @@ fn mount_application_data() {
             bind_mount(&source, target)
         })();
         if let Err(e) = result {
+            ready = false;
             eprintln!("appliance-init: cannot persist {target}: {e}");
         }
     }
+    ready
 }
 fn seed_directory(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -566,10 +579,12 @@ fn process_service_control(
     access: &mut Option<access::Access>,
     journal: &mut journal::Journal,
     lifecycle: &guest_lifecycle_runtime::Lifecycle,
+    installed: Option<&mut installed_boot_runtime::Runtime>,
 ) {
     use access::Permission;
     use appliance_sdk::observe::{JournalFilter, MAX_RECORDS, Severity, valid_service};
     use std::io::{Read, Write};
+    let mut installed = installed;
     for _ in 0..8 {
         let Ok((mut stream, _)) = listener.accept() else {
             break;
@@ -646,6 +661,27 @@ fn process_service_control(
             continue;
         };
         let fields: Vec<_> = request.split_whitespace().collect();
+        if let ["v1", "update", fields @ ..] = fields.as_slice() {
+            if administrator {
+                let result = installed
+                    .as_deref_mut()
+                    .ok_or(appliance_init::signed_update::UpdateError::Slot(
+                        "installed boot is required",
+                    ))
+                    .and_then(|runtime| runtime.control(fields));
+                match result {
+                    Ok(reply) => {
+                        let _ = stream.write_all(reply.as_bytes());
+                    }
+                    Err(error) => {
+                        let _ = writeln!(stream, "ERR {error}");
+                    }
+                }
+            } else {
+                let _ = stream.write_all(b"ERR access denied\n");
+            }
+            continue;
+        }
         if let ["v1", "lifecycle", fields @ ..] = fields.as_slice() {
             if administrator {
                 match lifecycle.control(fields, services, access, journal) {
@@ -765,6 +801,8 @@ fn supervise(
     mut access: Option<access::Access>,
     mut journal: journal::Journal,
     lifecycle: guest_lifecycle_runtime::Lifecycle,
+    mut installed: Option<installed_boot_runtime::Runtime>,
+    installed_health: bool,
 ) -> ! {
     let control = open_service_control();
     let mut power = power::PowerButton::new();
@@ -790,6 +828,7 @@ fn supervise(
                 &mut access,
                 &mut journal,
                 &lifecycle,
+                installed.as_mut(),
             );
         }
         handle_control_requests(&mut services, &mut journal);
@@ -800,6 +839,9 @@ fn supervise(
         let shutdown = SHUTDOWN.load(Ordering::SeqCst);
         if shutdown != 0 {
             shutdown_services(&mut services, shutdown, &mut journal);
+        }
+        if let Some(runtime) = &mut installed {
+            runtime.check_health(installed_health, lifecycle.ready, &services);
         }
         supervision::schedule(&mut services, &mut journal);
         thread::sleep(Duration::from_millis(50));
@@ -816,6 +858,7 @@ fn main() {
     let subcommand = match entry {
         Some("appliance-access") => Some(access::command(&args)),
         Some("appliance-observe") => Some(observe_cli(&args)),
+        Some("appliance-update-control") => Some(installed_boot_runtime::command(&args)),
         Some("appliance-login") => Some(access::login(&args)),
         Some("appliance-session" | "-appliance-session") => Some(access::session()),
         _ => None,
@@ -833,6 +876,18 @@ fn main() {
         if let Err(error) = read_service_config(std::path::Path::new(directory)) {
             eprintln!("invalid guest service configuration: {error}");
             std::process::exit(1);
+        }
+        return;
+    }
+    if let [action, config] = args.as_slice()
+        && action == "--validate-installed-coordinator"
+    {
+        match installed_boot_runtime::validate_coordinator(std::path::Path::new(config)) {
+            Ok(schema) => println!("{schema}"),
+            Err(error) => {
+                eprintln!("invalid installed coordinator: {error}");
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -865,7 +920,11 @@ fn main() {
         }
         return;
     }
-    if !args.is_empty() {
+    let installed_fd = match args.as_slice() {
+        [flag, fd] if flag == "--installed-fd" => Some(fd.parse::<i32>().unwrap_or(-1)),
+        _ => None,
+    };
+    if !args.is_empty() && installed_fd.is_none() {
         if let Err(error) = network::command(&args) {
             eprintln!("appliance-net: {error}");
             std::process::exit(1);
@@ -888,11 +947,28 @@ fn main() {
         "appliance-init: virtual filesystem setup took {:.2}s",
         mounts_started.elapsed().as_secs_f64()
     );
+    if installed_fd.is_none() && installed_boot_runtime::is_coordinator() {
+        installed_boot_runtime::coordinate();
+    }
+    let installed = installed_fd.map(|fd| {
+        installed_boot_runtime::Runtime::from_receipt(fd)
+            .unwrap_or_else(|error| installed_boot_runtime::rescue(&error.to_string()))
+    });
     if let Err(error) = network::bring_up_loopback() {
         eprintln!("appliance-init: cannot bring up loopback: {error}");
     }
     let storage_started = Instant::now();
-    let storage_ready = mount_persistent_storage();
+    let storage_ready = if let Some(runtime) = &installed {
+        if let Err(error) = runtime.mount_data() {
+            installed_boot_runtime::rescue(&error.to_string());
+        }
+        if !mount_persistent_paths() {
+            installed_boot_runtime::rescue("persistent path initialization failed");
+        }
+        true
+    } else {
+        mount_persistent_storage()
+    };
     println!(
         "appliance-init: storage setup took {:.2}s",
         storage_started.elapsed().as_secs_f64()
@@ -942,7 +1018,9 @@ fn main() {
         Err(_) => false,
     };
 
-    let migrations_ready = if storage_ready {
+    let migrations_ready = if installed.is_some() {
+        true
+    } else if storage_ready {
         match run_data_migrations() {
             Ok(()) => true,
             Err(e) => {
@@ -1029,7 +1107,18 @@ fn main() {
             ServiceOptions::default(),
         ));
     }
-    supervise(services, access, journal, lifecycle);
+    let installed_health = storage_ready
+        && STORAGE_MOUNTED.load(Ordering::SeqCst)
+        && access.is_some()
+        && enrollment_ready;
+    supervise(
+        services,
+        access,
+        journal,
+        lifecycle,
+        installed,
+        installed_health,
+    );
 }
 
 fn observe_cli(args: &[String]) -> std::io::Result<()> {

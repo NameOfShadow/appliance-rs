@@ -1,11 +1,11 @@
 # Product-signed updates and boot slots
 
-The update core verifies a publisher's system image, stages it on a private
-system volume, and manages one trial boot before falling back. The
-`appliance-update` publisher tool is available from the source checkout. The
-released ISO/OVA boot path still starts its bundled kernel and initramfs. An
-installed boot adapter is required to boot staged slots. The tool has no feed
-poller or remote installation endpoint.
+An installed appliance boots a trusted Linux kernel and a coordinator from
+its GRUB media. The coordinator boots either the bundled factory userspace
+or a verified userspace image from an A/B system volume. The ordinary
+`appliance build --format iso` image continues to boot its own bundled
+kernel and initramfs. Installed updates have no network feed or remote
+installation endpoint.
 
 ## Publish and verify an image
 
@@ -54,8 +54,8 @@ openssl pkey -pubin -in publisher-public.pem -outform DER | tail -c 32 | od -An 
 
 Any configured key can sign releases. For rotation, provision the new key
 through the existing trusted administration path, switch the publisher to it,
-then remove the old key through that same path. Reload the protected policy
-in the staging process when it changes. A feed cannot enroll or
+then remove the old key through that same path. For an installed appliance,
+replace the trusted coordinator media and reboot to apply each policy change. A feed cannot enroll or
 revoke keys. A deployment is pinned to one channel.
 
 Verify the supplied files against the provisioned policy:
@@ -75,62 +75,150 @@ accepted known-good slot keeps the floor. Restoring an old system-store backup
 or VM snapshot also restores its floor. Protect and back up the store as part of
 the deployment's trusted system state.
 
-## Slot store and boot adapter
+## Build and provision installed media
 
-Use the `appliance_init::boot_slots::SlotStore` API from a privileged local
-process. Provision a private 0700 directory on a separate persistent system
-volume, with trusted parent directories and durable file rename and directory
-sync (for example ext4). Link the boot adapter with the root package library.
-Provision the product policy through protected installation or administration.
-Keep the factory system and rescue path in trusted boot media. The slot store
-contains update images and metadata. Application data stays on a separate
-volume and is mounted according to the installed system's configuration.
+ABI 1 is Linux x86_64 userspace under the installation's fixed trusted
+kernel. Its image is the eight bytes `APPLSYS1`, a big-endian unsigned
+32-bit data schema, and an uncompressed GNU tar archive of the assembled
+root. The archive includes the static `/init`, BusyBox, applications and
+baked configuration. PID 1 uses a fresh tmpfs root on every boot. Allow
+memory for the expanded userspace, services, and the compressed factory
+payload at early boot. The installed policy caps each image at 1 GiB.
+A kernel change requires replacing the trusted boot media separately.
 
-| Operation | Integration contract |
+From the source backend, use the assembled `.appliance/rootfs` from an
+ordinary project build, or the `rootfs` produced by
+`scripts/build/build-initramfs.sh`. Pack the complete release image before
+generating and signing its manifest:
+
+```sh
+python3 tools/pack-initramfs.py .appliance/rootfs system-12.img --installed-schema 4
+```
+
+Build the trusted kernel with the installed watchdog fragment. Select a
+kernel profile/fragment combination with the controllers that will expose
+both volumes in the intended hypervisor.
+
+```sh
+APPLIANCE_KERNEL_FRAGMENT="$PWD/config/kernel/installed.config"   APPLIANCE_KERNEL_OUTPUT="$PWD/dist/installed-kernel"   ./scripts/build/build-kernel.sh
+```
+
+Create `coordinator.json` with two objects. `installation` contains
+`policy` (the complete trusted policy above, with `boot_abi: 1`),
+`system_device`, `data_device`, `data_schema`, and `required_services`.
+`factory` contains the bundled system's `sequence`, `system`, and
+`application` as in a release spec. Pin device paths to the installed VM's
+controllers and disk order. Direct kernel device names such as
+`/dev/vda` and `/dev/vdb` are supported. List at least one continuously
+supervised service with a `health_file` beneath `/run/`. That service should
+publish the marker only after it can actually serve and remove it when it
+becomes unhealthy.
+
+```sh
+scripts/build/build-installed-boot.sh   dist/installed-kernel .appliance/rootfs coordinator.json installed.iso
+```
+
+Boot the installed media in the VM with separate ext4 system and application
+data volumes. Protect the GRUB media, its boot parameters, kernel, factory
+archive and policy through the deployment's trusted boot configuration.
+The system filesystem's root must be owned by root with mode 0700. Prepare a
+root-owned, mode-0600 `.appliance-data-schema` at the data filesystem root
+with the decimal schema and a trailing newline, for example `4
+`. Verify
+the existing data is compatible before adding a marker to an existing disk.
+Prepare a root-controlled `appliance-update-inbox` under that same filesystem
+root. An operator can deposit update bundles there offline or provision
+appropriate access for a trusted upload workflow.
+
+Select **Provision factory slot A once** for a fresh system volume. It
+creates the private slot state and boots factory A. Use **Appliance installed
+system** on subsequent starts. The ISO can remain attached as trusted
+boot media while slots persist on the disk. An existing trusted GRUB
+installation can also serve the same `/boot/vmlinuz`,
+`/boot/installed.cpio.gz` and `/boot/grub/grub.cfg` from protected boot
+storage. Missing or unreadable slot state on a normal boot enters recovery.
+The **Offline recovery** entry parks PID 1 with diagnostics and leaves both
+disks unmounted. Use separately trusted maintenance media for system-volume
+inspection or data restoration. Retain the protected factory media and
+do not select an ordinary application ISO for recovery against live data.
+
+The installer consumes a trial in durable system state before unpacking it.
+Each attempted boot gets a fresh receipt, passed through a sealed inherited
+descriptor on the trusted PID 1 exec path. PID 1 checks the running slot,
+trial and schema against durable state before it mounts application data
+writable. The data marker preflight uses ext4 read-only with journal replay
+disabled. A missing or mismatched marker or a baked legacy migration
+declaration blocks installed startup. The configured data device is used
+for installed boots. The ordinary ISO retains its storage lookup and
+legacy migration behavior.
+
+A one-shot 180-second kernel soft watchdog starts before trial unpacking,
+and travels through the same exec. PID 1 confirms only after persistent
+storage setup, access and enrollment, guest lifecycle readiness, and five
+continuous seconds of healthy required services. It then disarms the
+watchdog. A failed trial whose kernel still runs timers reboots for automatic
+fallback. ABI 1 uses the same kernel for both slots. Cover a hard lock of the
+trusted kernel with a tested external VM reset policy if required by the
+deployment.
+
+## Runtime commands
+
+From an authenticated guest administrator or root session, use
+`appliance-update-control status`, `stage ID`, `arm` and `discard`. Place
+`manifest.json`, `manifest.sig`, and `system.img` in
+`/data/appliance-update-inbox/ID`. IDs contain 1–64 ASCII letters, digits,
+underscores or hyphens. The inbox and bundle directories and the three files
+must be actual directories and regular files. Stage accepts the complete
+signature and exact payload only. Arm a staged release and reboot to start
+its one trial. Discard abandons an unarmed stage.
+
+All commands use the existing Unix socket at `/run/appliance/control.sock`
+with kernel peer credentials. The command contracts for SDK clients are:
+
+| Request | Successful reply after `OK v1 ` |
 | --- | --- |
-| `initialize(factory, data_schema)` | Provision once from the trusted factory boot in slot A. Persist the new directory in its parent at provision time. Treat missing state in an installed appliance as a recovery condition. |
-| `stage(running, manifest, signature, payload)` | Pass the running slot from the trusted boot handoff. Verify and sync the private inactive image before atomically recording it as staged. Route the call through peer-authorized local administration. |
-| `activate()` | Arm a staged release after the administrator requests a trial. Keep the known-good system serving until reboot. |
-| `select_for_boot()` | Invoke exactly once in the trusted early boot coordinator. Verify and use the returned open image. A missing image selects factory A. Consume the trial durably before starting it. If the function errors, enter rescue. |
-| `confirm_healthy(running, trial)` | Pass the trial receipt and slot via a trusted handoff to PID 1. Confirm only after the required services satisfy the configured health policy. |
-| `status()`, `discard_staged()` | Inspect durable state and abandon an unarmed stage. After a storage error reread state before retrying. |
+| `v1 update status` | JSON with `running_slot` (`A` or `B`), `trial` and `busy` booleans, nullable `slots` and nullable `last`. |
+| `v1 update stage ID` | `accepted` after admission to the local worker. |
+| `v1 update arm` | `accepted` after admission to the local worker. |
+| `v1 update discard` | `accepted` after admission to the local worker. |
 
-If a trial image fails verification or a prior attempt did not confirm, the
-selector clears the candidate and selects the known-good system. A failed
-verification of the known-good image or unreadable state requires trusted
-rescue media. A hung trial needs a watchdog, an external health timeout or a
-manual reboot before automatic fallback can run.
+Requests and replies are newline-terminated. `slots` has `known_good`,
+`data_schema`, `highest_accepted` (a release object), and a nullable
+`pending` pair `[slot, phase]`. Phases are `Staged`, `Armed`, and
+`Attempted`. `last` has `action` and `outcome`. The latter contains
+`error` (nullable string) and can contain a fresh `slots` snapshot.
+Poll status until `busy` is false and check `last.outcome.error` before
+rebooting or issuing the next mutation. Only one mutation runs at once.
+Mutations require a running known-good slot. Bundle I/O and verification run
+in the worker. A stalled underlying disk can delay that operation while
+the supervisor continues.
 
-To wire the factory boot path, retain the GRUB entry in
-`scripts/build/build-iso.sh` as rescue media and add an installed early-boot
-image with the coordinator above. It must mount the private system volume,
-consume the recorded selection before handing control to the slot system, and
-handoff the verified file identity and trial receipt securely. Bind staging and
-administration to the existing peer-credential authorization in runtime
-control. In `src/main.rs`, place confirmation after required storage,
-migration and service health checks. Health failure must leave the trial
-unconfirmed and trigger bounded recovery. Validate at image creation and before
-handoff that a trial cannot run a new data migration even if its manifest
-declares the current schema. Define the concrete system payload layout and ABI
-at the same time as the installed boot path.
+## Data compatibility and offline migration design
 
-## Persistent data and recovery limits
+Same-schema releases must preserve the known-good application's ability to
+read persistent databases, configuration, access records and other files
+written during a trial. A slot switch cannot recover modified application
+data or external effects. Installed ABI 1 refuses schema-changing images and
+legacy boot migrations. Stage a release only after checking its lifecycle
+jobs and application behavior against the same-schema write requirement.
 
-The core rejects releases requiring a different data schema. A slot switch
-does not restore databases, files, users, configuration, migration markers or
-external state. During a same-schema trial, application writes must remain
-readable by the known-good release. Check compatibility for persistent
-configuration, too.
+A future migration mode needs a separately bounded maintenance transaction.
+The following states describe the handoff contract for that work:
 
-A migration-capable adapter must quiesce application writes, validate the
-ordered migration plan and source schema, record a verified restorable backup,
-and persist consent for irreversible steps before they start. It must retain
-backup provenance and restoration status across reboots. Block fallback into
-a schema-incompatible application until the data has been restored or a
-compatible system selected. Restoring the backup can drop writes that occurred
-after it was taken. Keep a separate operator recovery path for failed
-restoration and external effects. The current core does not execute migrations
-or create, validate, or restore backups.
+| Durable state | Required transition |
+| --- | --- |
+| Prepared | Stop dependent writers, establish exclusive maintenance, verify source schema and an ordered, versioned plan tied to the exact target digest. Record a deadline per step and per transaction. |
+| Backup verified | Persist a backup outside the data volume with the installation/data identity, source schema, plan digest, payload digest, creation time, backup digest, and a successful disposable restore validation. Publish and sync provenance before changing data. |
+| Authorized | Persist operator consent bound to the exact plan and verified backup before the first irreversible step. An absent, declined or stale authorization leaves the data unchanged. |
+| Executing | Persist step intent before each action and completion after durable validation. After interruption, only replay independently proven idempotent steps. An uncertain step blocks automatic progress. |
+| Target verified | Validate actual target data with the new system's readers before admitting writers, and durably publish target schema and health/completion status. |
+| Restored | Restore from the verified backup in maintenance mode, revalidate identity, contents and the source schema, and durably record restoration before booting a source-schema slot. |
+
+A durable protected migration record must block both slot launches whenever
+the data schema is uncertain. Failed restoration needs trusted offline
+operator recovery. A validated backup restore can discard writes that occurred
+after the backup. Application-specific backups, consent, step execution and
+restoration are outside the current adapter.
 
 ## VM acceptance for the installed adapter
 
@@ -143,9 +231,9 @@ marker after each case.
 2. Stage a correctly signed second release and reboot without arming. Check
    that A still boots. Arm it, boot B, wait for the real service health signal,
    and reboot to confirm B remains selected with the same data marker.
-3. Stage a third release and exercise both an unhealthy trial and a trial whose
-   kernel hangs. Require bounded reboot and confirm B returns with the data
-   marker. Reject replay of both the failed sequence and an older version.
+3. Stage a third release and exercise both an unhealthy trial and a PID 1 stall with kernel timers
+   running. Require bounded reboot and confirm B returns with the data marker.
+   Test hard kernel locks separately with an external reset policy if provided. Reject replay of both the failed sequence and an older version.
 4. Force VM power-off during image transfer, after image publication and
    before state publication, after arming and before handoff, during startup,
    and during confirmation. Reboot after every cut. Require either the
