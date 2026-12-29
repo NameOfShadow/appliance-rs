@@ -1,3 +1,4 @@
+use crate::access::runtime_permissions::valid_bundle_id;
 use appliance_init::{
     boot_slots::{Slot, SlotStore},
     installed_boot::{
@@ -543,7 +544,7 @@ impl Runtime {
             ));
         }
         let (action, bundle) = match args {
-            ["stage", id] if valid_id(id) => ("stage", Some((*id).to_owned())),
+            ["stage", id] if valid_bundle_id(id) => ("stage", Some((*id).to_owned())),
             ["arm"] => ("arm", None),
             ["discard"] => ("discard", None),
             _ => {
@@ -594,7 +595,7 @@ fn status(store: &SlotStore) -> Result<serde_json::Value> {
 pub fn command(args: &[String]) -> io::Result<()> {
     let request = match args {
         [action] if matches!(action.as_str(), "status" | "arm" | "discard") => action.clone(),
-        [action, id] if action == "stage" && valid_id(id) => format!("stage {id}"),
+        [action, id] if action == "stage" && valid_bundle_id(id) => format!("stage {id}"),
         _ => {
             return Err(io::Error::other(
                 "usage: appliance-update-control status|stage ID|arm|discard",
@@ -621,13 +622,6 @@ pub fn command(args: &[String]) -> io::Result<()> {
         })?;
     print!("{payload}");
     Ok(())
-}
-
-fn valid_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 fn stage(store: &SlotStore, running: Slot, id: &str, schema: u32) -> Result<()> {

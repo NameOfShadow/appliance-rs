@@ -174,7 +174,7 @@ fn valid_job_id(value: &str) -> bool {
         && !value.contains("--")
 }
 
-fn valid_bundle_id(value: &str) -> bool {
+pub(crate) fn valid_bundle_id(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
             .bytes()
