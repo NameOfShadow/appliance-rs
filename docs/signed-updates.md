@@ -142,6 +142,13 @@ disks unmounted. Use separately trusted maintenance media for system-volume
 inspection or data restoration. Retain the protected factory media and
 do not select an ordinary application ISO for recovery against live data.
 
+For a serial-only VM, use trusted GRUB entries with
+`console=ttyS0,115200` as the sole console argument. The supplied entries
+put `console=tty0` last, which directs the guest login to the virtual terminal.
+To enroll the initial administrator, add `appliance.enroll=admin` to the
+trusted provisioning entry for that boot and follow the password prompts.
+Select the ordinary installed entry on later boots.
+
 The installer consumes a trial in durable system state before unpacking it.
 Each attempted boot gets a fresh receipt, passed through a sealed inherited
 descriptor on the trusted PID 1 exec path. PID 1 checks the running slot,
