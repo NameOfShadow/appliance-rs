@@ -328,7 +328,9 @@ class ControlClient:
     def _json(self, operation, decode):
         payload = self._versioned(operation)
         try:
-            return decode(json.loads(payload, parse_constant=_invalid_constant))
+            return decode(json.loads(
+                payload, parse_constant=_invalid_constant, object_pairs_hook=_unique_fields
+            ))
         except (ValueError, KeyError, TypeError, RecursionError) as error:
             raise InvalidControlReply("invalid control JSON") from error
 
@@ -392,6 +394,13 @@ _SEMVER = re.compile(
 def _validate(pattern, value, message):
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise ValueError(message)
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate control JSON field")
+    return fields
 
 
 def _invalid_constant(value):

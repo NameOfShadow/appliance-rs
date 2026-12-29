@@ -178,6 +178,9 @@ class RuntimeProtocolTest(unittest.TestCase):
             b'{"running_slot":"A","trial":0,"busy":false,"slots":null,"last":null}',
             b'{"running_slot":"A","trial":false,"busy":false,"slots":null}',
             b'{"running_slot":"A","trial":false,"busy":false,"slots":null,"last":{"action":"arm","outcome":{}}}',
+            b'{"running_slot":"A","trial":false,"busy":true,"busy":false,"slots":null,"last":null}',
+            b'{"running_slot":"A","trial":false,"busy":false,"slots":null,"last":'
+            b'{"action":"arm","outcome":{"error":"failed","error":null}}}',
             b'{ broken }',
         ]:
             self.exchange(ControlClient.update_status, b"v1 update status\n",
