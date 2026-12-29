@@ -11,17 +11,11 @@
 [![Linux](https://img.shields.io/badge/host-Linux%20x86__64-444?style=flat-square&logo=linux)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-444?style=flat-square)](LICENSE)
 
-[Quick start](#quick-start) | [Rust SDK](#define-your-system-in-rust) | [Architecture](#architecture) | [Documentation](#documentation) | [Roadmap](#roadmap)
+[Quick start](#quick-start) | [Export](#iso-and-ova-export) | [Guest diagnostics](#guest-diagnostics) | [Rust SDK](#define-your-system-in-rust) | [Architecture](#architecture) | [Documentation](#documentation) | [Roadmap](#roadmap)
 
 </div>
 
-Appliance RS is a Rust-first toolkit for building self-contained Linux virtual appliances from independent application projects. Define your system in Rust, package it as a bootable ISO or OVA, and run it without maintaining your own Linux distribution.
-
-Build network services, storage appliances, internal web applications and dedicated infrastructure products. Focus on the application; Appliance RS provides the operating system and runtime.
-
-![Appliance RS creates a Rust project, checks the host, builds an ISO and boots it in headless QEMU before shutdown.](docs/assets/demo/appliance-v0.3.0-contrast.gif)
-
-*Recorded with the released Appliance RS 0.3.0 CLI. The backend cache was preloaded and idle waits were shortened.* [Reproduce the demo](docs/assets/demo/README.md)
+Define your services, files and storage in Rust. Appliance RS packages them with Linux and a Rust service manager into a bootable ISO or a VirtualBox appliance.
 
 ## Why Appliance RS?
 
@@ -32,11 +26,13 @@ Build network services, storage appliances, internal web applications and dedica
 - **Secure guest access.** Authenticated consoles, explicit administrator enrollment, locked root and local peer-authorized management.
 - **Developer tools.** Scaffold Rust components, diagnose guest issues through an opt-in command channel and read typed metrics and journals.
 
-**When to choose it:** use Appliance RS when your deliverable should be a complete bootable system, not just an application package. A container workflow remains a better fit when the application is meant to run on an existing container host; a general-purpose Linux image is better when you want to assemble and maintain the operating system yourself.
-
-> **Version note:** The examples below use 0.3.0 and require its matching CLI and verified backend. The CI badge tracks the public `main` branch.
+These examples use the 0.4.0 CLI and matching backend.
 
 ## Quick start
+
+[![Create a Rust project and add a command and a service](docs/assets/demo/scaffold.gif)](docs/assets/demo/scaffold.gif)
+
+The CLI creates `commands/` and `services/` when you add the first component of each kind. Follow the printed instructions to register the new binaries in `Cargo.toml` and `system.rs`.
 
 ### Requirements
 
@@ -46,22 +42,35 @@ Build network services, storage appliances, internal web applications and dedica
 
 ### Install
 
-To install the currently published CLI:
+Install the published CLI from crates.io on Linux x86_64 with Rust and Cargo.
 
 ~~~sh
 cargo install appliance-cli --locked
 appliance --version
 ~~~
 
-For the 0.3.0 examples, install the matching CLI from a prepared platform checkout and set `APPLIANCE_BACKEND` to that checkout, or use its verified backend archive.
+The first `appliance new` checks the local cache for a matching backend. If needed, it downloads the archive and checksum from the corresponding GitHub release. Use the CLI and backend from the same release.
+
+<details>
+<summary>Develop against a source checkout</summary>
+
+From a prepared platform checkout, install the local CLI and select the checkout as its backend.
 
 ~~~sh
 cargo install --path crates/appliance-cli --locked
+export APPLIANCE_BACKEND="$PWD"
+appliance --version
 ~~~
+
+Create the project outside the checkout. Unset `APPLIANCE_BACKEND` to return to normal backend selection for new projects.
+
+</details>
 
 See [backend cache](docs/backend-cache.md) for backend preparation.
 
 ### Create, build and run
+
+Create a minimal project and boot it with QEMU.
 
 ~~~sh
 appliance new edge
@@ -73,6 +82,21 @@ appliance run --provider qemu --enroll admin
 
 Complete the initial administrator enrollment in the trusted guest console. Later boots use `appliance run --provider qemu`.
 
+## ISO and OVA export
+
+[![Export the same build as ISO and OVA and inspect the file sizes](docs/assets/demo/export.gif)](docs/assets/demo/export.gif)
+
+Export an existing build without recompiling it. The example shows two export runs from the same image. The CLI checks that the OVA contains the original ISO.
+
+~~~sh
+appliance export ../candidate.iso
+appliance export ../candidate.ova
+~~~
+
+OVA export requires VirtualBox and disk image tools.
+
+### Build formats
+
 Build outputs are stored in `.appliance/`. Use the format flag to select the artifact you need:
 
 | Artifact | Build command |
@@ -80,8 +104,6 @@ Build outputs are stored in `.appliance/`. Use the format flag to select the art
 | ISO | `appliance build --format iso` |
 | OVA | `appliance build --format ova` |
 | Both | `appliance build --format both` |
-
-OVA export requires the corresponding host tools.
 
 ## Define your system in Rust
 
@@ -143,20 +165,21 @@ edge/
 
 `system.rs` is the entry point for the system specification. The CLI scaffolds component sources, prints the required Cargo and SDK registrations, and preserves existing files.
 
-## Guest development
+## Guest diagnostics
 
-Start a development VM with the command channel explicitly enabled:
+[![Check the guest kernel and read the worker log from the host](docs/assets/demo/guest.gif)](docs/assets/demo/guest.gif)
+
+The runtime example runs a worker that logs to `/var/log/worker.log`. To inspect it, start the guest with the development channel enabled.
 
 ~~~sh
 appliance run --provider qemu --dev-exec
 ~~~
 
-From another terminal in the same project:
+In a second terminal, open the same project and run the following commands. Substitute your service’s log path if you use a different project.
 
 ~~~sh
-appliance exec -- mkdir -p /data/test
-appliance exec -- ls -la /data
-appliance exec --timeout 5 -- id
+appliance exec -- uname -sr
+appliance exec -- cat /var/log/worker.log
 ~~~
 
 The channel runs with an unprivileged user, passes arguments directly, and returns stdout, stderr and the exit status. It is absent on normal boots and is not a production remote shell. VirtualBox supports the same opt-in workflow. See [development exec](docs/development-exec.md) for the trust boundary, resource limits and provider-specific options.
@@ -174,6 +197,12 @@ appliance-observe metrics service worker
 
 The SDK provides typed system and service snapshots and a bounded journal with severity, time and service filters. External monitoring collectors are optional, not part of the base image.
 
+## Build lifecycle and updates
+
+Use [build steps](docs/build-lifecycle.md) to generate assets before assembly or test the finished ISO. Existing format-1 projects can keep their Rust builder. Format 2 also supports inline TOML specifications and a host Python generator. The optional [Python runtime client](docs/runtime-sdk.md#python-runtime-client) uses the same protected management protocol; Python applications can bundle a target interpreter and locked dependencies without adding Python to Rust-only images.
+
+For installed systems, [signed updates](docs/signed-updates.md) stage a userspace image in an inactive slot. A failed trial can fall back when the data schema is unchanged. A failed schema-changing trial requires offline recovery. A standard ISO boots its bundled system.
+
 ## Documentation
 
 | Guide | Purpose |
@@ -182,6 +211,8 @@ The SDK provides typed system and service snapshots and a bounded journal with s
 | [Runtime SDK](docs/runtime-sdk.md) | Service lifecycle, control and metrics |
 | [Guest access](docs/guest-access.md) | Accounts, enrollment and permissions |
 | [Development exec](docs/development-exec.md) | Opt-in command channel |
+| [Build lifecycle](docs/build-lifecycle.md) | Build steps, first boot and reconciliation |
+| [Signed updates](docs/signed-updates.md) | Installed systems, trial boots and recovery |
 | [Backend cache](docs/backend-cache.md) | Backend verification and reuse |
 | [CLI crate](https://crates.io/crates/appliance-cli) | Published Cargo package |
 | [Releases](https://github.com/NameOfShadow/appliance-rs/releases) | Published versions and artifacts |
@@ -199,16 +230,9 @@ The SDK provides typed system and service snapshots and a bounded journal with s
 
 ## Project status
 
-Version 0.3.0 passed native build and runtime acceptance in a clean Debian 13 VM.
+The 0.4.0 runtime example ISO booted in QEMU and its exported OVA booted in VirtualBox. Both started the example worker. The images were built on NixOS with cached kernel and BusyBox assets.
 
-| Verified area | Acceptance coverage |
-| --- | --- |
-| Packaged CLI | Fresh Rust project, native image build and ISO export |
-| QEMU | Boot, authentication, password rotation, development exec, service supervision, journal filters, metrics and reboot persistence |
-| VirtualBox | Targeted enrollment, development exec, password rotation and reboot persistence |
-| OVA | Debian-built ISO exported as OVA and booted after VirtualBox import |
-
-These are targeted acceptance results, not an exhaustive compatibility guarantee.
+See the [roadmap](docs/roadmap.md) for milestone scope and the [release history](https://github.com/NameOfShadow/appliance-rs/releases) for published versions.
 
 ## Contributing
 

@@ -1,6 +1,6 @@
 # Appliance RS — Product Roadmap
 
-Baseline: 0.2.1 released. 0.2.2 passed implementation, acceptance and CI; its verified changes are carried forward into 0.3.0.
+The 0.3.0 release established the Rust SDK and guest access model. The 0.4 line adds build steps, guest lifecycle management and signed updates.
 
 ## Product vision
 
@@ -18,7 +18,7 @@ Design inspirations are Packer for repeatable images, Ansible for declarative co
 - Security, predictable errors and reproducibility take precedence over feature count; report actual tests rather than claiming simulated or unverified deployment success.
 - English CLI, documentation, examples and release notes.
 
-## Current baseline (0.2.x)
+## Earlier releases (0.2.x)
 
 Existing platform foundations:
 - Standalone appliance CLI, independently generated Rust projects, backend release downloads, checksum pinning, local cache and source backend.
@@ -45,7 +45,7 @@ References: [README](../README.md), [CLI guide](cli.md), [runtime SDK](runtime-s
 
 **Moved to ongoing hardening, not claimed complete:** advanced dynamic-loader search semantics, GRUB module cache invalidation, broader VM lifecycle/boot matrix, complete machine-readable diagnostics and performance baselines. Do not equate local acceptance with an exhaustive portability or compatibility guarantee.
 
-## Milestone 0.3: unified Rust SDK and secure guest system
+## Milestone 0.3 — unified Rust SDK and secure guest system
 
 ### Completed and verified
 
@@ -70,58 +70,25 @@ References: [README](../README.md), [CLI guide](cli.md), [runtime SDK](runtime-s
 - [x] Local release workflow, version and commit gate checks.
 - [x] English project and CLI READMEs, including tag-pinned links verified against local candidate files and the packaged Cargo README.
 
-### Remaining release gates
+## Milestone 0.4 — lifecycle, declarative configuration and signed updates
 
-- [ ] Owner review and successful CI for the exact 0.3.0 release commit.
-- [ ] Publish the GitHub release v0.3.0 and verify automatic crates.io publication.
+- [x] [Build lifecycle](build-lifecycle.md): format-2 manifests, ordered host steps, Rust, inline TOML or Python specification providers, first boot and reconciliation.
+- [x] [Guest access](guest-access.md): scoped read and mutation permissions for declared identities, including read-only and administrator-only policies.
+- [x] [Installed systems](signed-updates.md): product signatures, A/B userspace slots, trial boots, recovery and offline data migration. The boot media retains the trusted kernel; updates use a local inbox.
+- [x] [Python application example](../examples/guest-python/README.md): opt-in packaged target interpreter and dependencies. Minimal Rust-only images omit Python.
+- [x] [Runtime SDK](runtime-sdk.md): versioned Rust and optional Python clients for authorized guest management, service control and observability.
+- [x] Native Debian 13 userspace release compilation and offline CLI installation; real ISO/OVA boot and shutdown in QEMU and VirtualBox.
 
-SSH public-key provisioning is optional future work unless a supported guest login mechanism is available. Additional monitoring exports and language bindings remain optional; the local typed metrics and journal interface does not require external collectors.
+### 0.4.0 verification
 
-## Milestone 0.4 — lifecycle, declarative configuration and safe updates
+The runtime example started its worker on QEMU and VirtualBox. Separate migration tests interrupted a data write and a restore, rejected a corrupt backup, and verified a byte-identical restore. When the trial missed its health deadline, the watchdog rebooted into recovery. After restore, the offline tool refused the old sequence and the authenticated guest rejected the schema change.
 
-### Build and boot lifecycle
-Separate deterministic phases and execution boundaries:
-1. pre_build (host): validate configuration, dependency resolution, prepare/generated assets, optional declared build steps.
-2. build (host): apply declarative image spec, compile and assemble root filesystem.
-3. post_build (host): artifact verification, smoke tests, signatures/checksums and optional export.
-4. first_boot (guest): secure administrator enrollment, initialization of persistent data, keys, network and initial application configuration.
-5. reconcile (guest): apply declared desired configuration repeatedly, with plan/diff, explicit changes, validation, stable resource identifiers, idempotency and safe failure behavior.
+## Milestone 0.5+ — SDK evolution and ecosystem expansion
 
-Hooks must be explicit, scoped, logged and have timeouts, meaningful failures, dependency declarations and predictable re-run semantics. Clearly separate host and guest side effects. Provide rollback/cleanup where safe; never silently rerun destructive migrations or arbitrary untrusted hooks. Secrets should enter at runtime through secure provisioning and never become image artifacts.
-
-### Optional host-side Python SDK (0.4 proposal)
-- Python can describe the same typed build specification without entering the guest. The CLI invokes the spec generator; Rust validates and assembles it. Spec providers can coexist only with deterministic merge rules and explicit collision errors.
-- Optional host Python build hooks are never shipped in the guest. An actual Python guest application (e.g. FastAPI) explicitly includes a target-compatible interpreter, pinned dependencies installed at build time, and a supervised service; no package installation at boot.
-- Keep Python runtime management bindings separate and deferred until the runtime control protocol is stable.
-
-### Full manifest, caching and state
-- Replace the restricted manifest parser with a validated, versioned full TOML schema, including tables, arrays and structured errors.
-- Define desired vs actual state for runtime configuration, service dependencies, users, network, storage and updates. Give a clear preview of changes; reconcile only authorized resources.
-- Secure per-project state directory, consistent checksums, lock semantics, offline workflows and compatibility rules. Avoid touching resources belonging to other appliances.
-
-### Updates and recovery
-
-#### Independent product publishers and distribution
-- Every appliance has its own stable product identifier, version, architecture/compatibility policy and optional update channel. The developer chooses a repository or HTTPS update-feed URL and trusted public signing key during image creation or secure provisioning. Appliance RS does not require the platform maintainers to host third-party product updates.
-- Provide build/release tooling that emits a signed update artifact and a signed manifest with product ID, channel, OS/application version, target architecture, required compatibility, payload URL, digest, size, migration requirements and release notes. Do not equate an update artifact to an installer ISO; define a dedicated guest update format.
-- Publishers keep private signing keys off guest images. Verify signed metadata against the configured product identity and trust root; reject cross-product, unauthorized, stale/replayed or incompatible updates. Design safe key rotation and rollback/downgrade policy.
-- Support checking for updates, notifying, manual installation, configurable automatic installation and separate stable/testing channels. Offer check/download/stage/apply/status actions through the CLI/SDK, with progress and actionable errors. No update is installed just because it comes from Appliance RS itself.
-- Authors provide versioned, ordered migration steps and compatibility information for their application's persistent data. SDK coordinates preflight validation, backups, idempotency, success markers and recovery. Explicitly require consent/recovery planning for irreversible migrations; health-gated rollback of the OS is not equivalent to restoring data.
-
-#### Boot slots and recovery
-- Trusted backend publishers and version compatibility. Artifact signing with separate trust roots, verified staged updates and release metadata.
-- Guest A/B system slots, atomic activation, health-gated boot success, automatic fallback and rescue path.
-- Data backups, schemas and explicit reversible migrations separate from image rollback. A/B OS rollback does not automatically undo application data migrations.
-- Runtime configuration changes should validate first and support confirmation/reversion where mistakes can disconnect access (network changes, admin privilege changes).
-- Test interruption and power loss at each stage, invalid signatures, corrupt disk, full disk, failed first boot and failed migrations.
-
-**Exit criteria:** interrupted build never leaves an apparently successful invalid artifact; configuration reapplication is idempotent; failed boot or update recovers to known-good image, and application data rollback limitations are explicit.
-
-## Milestone 0.5+ — optional performance and ecosystem expansion
-
+- **SDK evolution.** Make the next-generation build and runtime SDK the main focus of 0.5: reorganize large modules by domain and extend typed APIs for system management, services, networking, storage, permissions, updates, and observability. Rust remains primary; the optional Python SDK follows the same versioned contracts and authorization boundary. Keep the host specification provider separate from the guest client; Python and other language bindings remain optional.
+- Support YAML as an additional declarative configuration front end, using the same validated system model as Rust, TOML and Python.
+- Improve CI/CD support with reusable build and verification workflows, faster CI, and documented integration with external automation.
 - Benchmark actual packet processing hardware before adopting AF_XDP/UMEM. Separate management and packet-processing planes; probe driver capabilities, support explicit fallback, bounded queues and backpressure. Measure throughput, latency, CPU, packet loss and native-vs-copy mode honestly.
-- Keep Rust the primary SDK. Once the protected versioned control protocol is stable, provide Python bindings/client and later other languages over the same management API. No duplicate init daemon or separate privilege model. Python runtime and its packages are opt-in image components; publish Python SDK separately if mature. Runtime Python bindings are explicitly deferred, not a current release blocker; a separate host-side specification SDK is a 0.4 proposal.
-- Consider a declarative project configuration export for future language-independent construction; preserve Rust as the authoritative custom logic path.
 - Add a small number of demonstrable application examples, quality tutorials, an SDK API reference and an optional showcase terminal GIF. Avoid scope creep into general-purpose infrastructure orchestration or a desktop distribution.
 
 ### 0.6 — optional boot and console themes
@@ -135,7 +102,7 @@ Hooks must be explicit, scoped, logged and have timeouts, meaningful failures, d
 
 A 1.0 release should be a stability and production-readiness milestone, not an arbitrary number of functions. Freeze and document a versioned Rust SDK and control protocol, maintain compatibility/migration policy, support secure account enrollment, a dependency-aware init, verified build/export, persistent storage, observability APIs and independently published signed updates with A/B recovery.
 
-**Acceptance:** an unrelated developer can create, install, administer, monitor, safely update and recover their own appliance without modifying the Appliance RS repository. Minimal images remain minimal; integrations and language bindings are optional. Demonstrate reproducible builds and real virtual-machine tests, documented security boundaries, failure/recovery cases, and backward compatibility. Publish compatibility matrix, CLI and SDK references, and a migration guide. Python bindings are not a blocker for 1.0.
+**Acceptance:** an unrelated developer can create, install, administer, monitor, safely update and recover their own appliance without modifying the Appliance RS repository. Minimal images remain minimal; integrations and language bindings are optional. Demonstrate reproducible builds and real virtual-machine tests, documented security boundaries, failure/recovery cases, and backward compatibility. Publish compatibility matrix, CLI and SDK references, and a migration guide. Additional language bindings are not a blocker for 1.0. Provide optional CI/CD workflow templates, popular-language README translations and evaluate Windows host support; macOS depends on demand and reliable testing.
 
 ## Beyond 1.0 — optional Studio (future concept)
 

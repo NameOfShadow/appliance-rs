@@ -1,44 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="1036" viewBox="0 0 800 1036" role="img" aria-labelledby="title description">
 <title id="title">Appliance RS release roadmap</title>
-<desc id="description">0.2.x implementation complete, carried forward into 0.3; 0.3 passed local acceptance and awaits release; 0.4 lifecycle and updates; 0.5+ performance and bindings; 1.0 stable platform; future Studio independent web interface.</desc>
+<desc id="description">0.2.x implementation complete, carried forward into 0.3; 0.3 released; 0.4 current release candidate, lifecycle and updates; 0.5+ performance and bindings; 1.0 stable platform; future Studio independent web interface.</desc>
 <rect width="800" height="1036" rx="14" fill="#222120"/>
 <g font-family="Inter,DejaVu Sans,sans-serif">
  <text x="44" y="62" fill="#F5F5F4" font-size="35" font-weight="700" letter-spacing="-0.8">Project roadmap</text>
 <g transform="translate(0,-32)">
  <path d="M66 158V926" stroke="#656361" stroke-width="4" fill="none"/>
- <path d="M66 158V310" stroke="#91CCB3" stroke-width="4" fill="none"/>
+ <path d="M66 158V464" stroke="#91CCB3" stroke-width="4" fill="none"/>
  <g>
   <circle cx="66" cy="158" r="13" fill="#91CCB3"/>
   <path d="M61 158l4 4 7-9" fill="none" stroke="#222120" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="106" y="151" fill="#F5F5F4" font-size="30" font-weight="700">0.2.x</text>
   <text x="106" y="182" fill="#91CCB3" font-size="20" font-weight="700">IMPLEMENTATION COMPLETE</text>
   <text x="106" y="216" fill="#ECEAE7" font-size="23">Portable Linux CLI, ISO/OVA, BusyBox</text>
-  <text x="106" y="247" fill="#B5B4B2" font-size="20">0.2.2 verified; included in 0.3</text>
+  <text x="106" y="247" fill="#B5B4B2" font-size="20">0.2.2 verified and included in 0.3</text>
   <path d="M105 266H744" stroke="#454341" stroke-width="1"/>
  </g>
  <g>
-  <circle cx="66" cy="310" r="16" stroke="#A8BFE9" stroke-width="4" fill="#222120"/>
-  <circle cx="66" cy="310" r="7" fill="#A8BFE9"/>
+  <circle cx="66" cy="310" r="13" fill="#91CCB3"/>
+  <path d="M61 310l4 4 7-9" fill="none" stroke="#222120" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="106" y="305" fill="#F5F5F4" font-size="30" font-weight="700">0.3</text>
-  <text x="106" y="336" fill="#A8BFE9" font-size="20" font-weight="700">RELEASE CANDIDATE</text>
+  <text x="106" y="336" fill="#91CCB3" font-size="20" font-weight="700">RELEASED</text>
   <text x="106" y="370" fill="#ECEAE7" font-size="23">Guest exec, project scaffolding, Rust SDK</text>
   <text x="106" y="401" fill="#B5B4B2" font-size="20">Secure accounts and parallel services</text>
   <path d="M105 420H744" stroke="#454341" stroke-width="1"/>
  </g>
  <g>
-  <circle cx="66" cy="464" r="11" stroke="#93918E" stroke-width="3" fill="#222120"/>
+  <circle cx="66" cy="464" r="16" stroke="#A8BFE9" stroke-width="4" fill="#222120"/>
+  <circle cx="66" cy="464" r="7" fill="#A8BFE9"/>
   <text x="106" y="459" fill="#F5F5F4" font-size="30" font-weight="700">0.4</text>
-  <text x="106" y="490" fill="#B5B4B2" font-size="20" font-weight="700">LIFECYCLE (PLANNED)</text>
-  <text x="106" y="524" fill="#ECEAE7" font-size="23">Build hooks and optional Python SDK</text>
+  <text x="106" y="490" fill="#A8BFE9" font-size="20" font-weight="700">CURRENT RELEASE CANDIDATE</text>
+  <text x="106" y="524" fill="#ECEAE7" font-size="23">Build steps and Python specifications</text>
   <text x="106" y="555" fill="#B5B4B2" font-size="20">Signed updates, recovery and A/B boot</text>
   <path d="M105 574H744" stroke="#454341" stroke-width="1"/>
  </g>
  <g>
   <circle cx="66" cy="618" r="11" stroke="#93918E" stroke-width="3" fill="#222120"/>
   <text x="106" y="613" fill="#F5F5F4" font-size="30" font-weight="700">0.5+</text>
-  <text x="106" y="644" fill="#B5B4B2" font-size="20" font-weight="700">ECOSYSTEM (PLANNED)</text>
-  <text x="106" y="678" fill="#ECEAE7" font-size="23">Measured performance improvements</text>
-  <text x="106" y="709" fill="#B5B4B2" font-size="20">Optional runtime language bindings</text>
+  <text x="106" y="644" fill="#B5B4B2" font-size="20" font-weight="700">SDK EVOLUTION (PLANNED)</text>
+  <text x="106" y="678" fill="#ECEAE7" font-size="23">Expanded Rust and Python SDKs</text>
+  <text x="106" y="709" fill="#B5B4B2" font-size="20">YAML, typed APIs and CI/CD</text>
   <path d="M105 728H744" stroke="#454341" stroke-width="1"/>
  </g>
  <g>
