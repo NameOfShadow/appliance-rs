@@ -240,7 +240,14 @@ fn stages_arms_and_confirms_with_boot_receipt_across_reopens() {
     assert_eq!(image, IMAGE);
 
     let receipt = serde_json::to_vec(&trial.trial.unwrap()).unwrap();
+    let mut forged: serde_json::Value = serde_json::from_slice(&receipt).unwrap();
+    let first = &mut forged["attempt"][0];
+    *first = serde_json::json!(first.as_u64().unwrap() ^ 1);
+    let forged = serde_json::from_value(forged).unwrap();
+    assert!(reboot.validate_running(Slot::B, Some(&forged), 7).is_err());
+    assert!(reboot.confirm_healthy(Slot::B, &forged).is_err());
     let receipt = serde_json::from_slice(&receipt).unwrap();
+    reboot.validate_running(Slot::B, Some(&receipt), 7).unwrap();
     assert!(reboot.confirm_healthy(Slot::A, &receipt).is_err());
     reboot.confirm_healthy(Slot::B, &receipt).unwrap();
     assert!(reboot.confirm_healthy(Slot::B, &receipt).is_err());

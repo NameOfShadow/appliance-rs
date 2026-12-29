@@ -23,7 +23,7 @@ pub fn header(input: &mut impl Read, schema: u32) -> Result<[u8; HEADER_SIZE], U
     Ok(header)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Installation {
     pub policy: TrustPolicy,
