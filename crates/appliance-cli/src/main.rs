@@ -1005,6 +1005,11 @@ fn export_backend_from(source: &Path, destination: &Path) -> Result<()> {
     if source.join("docs").is_dir() {
         copy_tree(&source.join("docs"), &destination.join("docs"))?;
     }
+    let python_sdk = "python/appliance_build.py";
+    if source.join(python_sdk).is_file() {
+        fs::create_dir(destination.join("python"))?;
+        fs::copy(source.join(python_sdk), destination.join(python_sdk))?;
+    }
     fs::create_dir_all(destination.join("dist"))?;
     for entry in fs::read_dir(source.join("dist"))? {
         let entry = entry?;

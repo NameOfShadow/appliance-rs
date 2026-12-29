@@ -259,6 +259,9 @@ fn registry_projects_are_pinned_portable_and_restore_their_sdk() {
 fn packages_are_deterministic_and_wrong_hash_is_rejected() {
     let root = Folder::new();
     let source = fixture(&root.0);
+    fs::create_dir(source.join("python")).unwrap();
+    let helper = "python/appliance_build.py";
+    fs::write(source.join(helper), "# Python SDK fixture\n").unwrap();
     let first = root.0.join("first.tar.gz");
     let second = root.0.join("second.tar.gz");
     package(&root.0, &source, &first);
@@ -278,6 +281,12 @@ fn packages_are_deterministic_and_wrong_hash_is_rejected() {
         .arg(&first)
         .output()
         .unwrap());
+    let hash = fs::read_to_string(root.0.join("first.sha256")).unwrap();
+    let installed = cache.join("backends").join(VERSION).join(hash.trim());
+    assert_eq!(
+        fs::read(installed.join(helper)).unwrap(),
+        fs::read(source.join(helper)).unwrap()
+    );
     let list = ok(command(&root.0, &cache)
         .args(["backend", "list"])
         .output()
