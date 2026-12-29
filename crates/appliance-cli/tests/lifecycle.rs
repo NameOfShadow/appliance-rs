@@ -60,6 +60,10 @@ if [ -n "${APPLIANCE_GUEST_LIFECYCLE_MANIFEST:-}" ]; then
     mkdir -p "$root/usr/lib/appliance"
     cp "$APPLIANCE_GUEST_LIFECYCLE_MANIFEST" "$root/usr/lib/appliance/guest-lifecycle.json"
 fi
+if [ -n "${APPLIANCE_RUNTIME_PERMISSIONS:-}" ] && [ ! -e "$project/ignore-policy" ]; then
+    mkdir -p "$root/usr/lib/appliance"
+    install -m 0444 "$APPLIANCE_RUNTIME_PERMISSIONS" "$root/usr/lib/appliance/runtime-permissions.json"
+fi
 cp "$root/etc/appliance/network.conf" "$APPLIANCE_OUTPUT_DIR/initramfs.cpio.gz"
 "#,
         );
@@ -157,6 +161,35 @@ address = "192.0.2.10/24"
 gateway = "192.0.2.1"
 dns = ["192.0.2.53"]
 "#;
+
+#[test]
+fn build_passes_policy_to_backend_and_requires_installation_before_publish() {
+    let project = Project::new();
+    let policy = br#"{"version":1,"subjects":[]}"#;
+    fs::write(project.0.join("policy.json"), policy).unwrap();
+    project.manifest(&format!("runtime-permissions = \"policy.json\"\n{SPEC}"));
+
+    success(project.build());
+    let output = project.0.join(".appliance");
+    let installed = output.join("rootfs/usr/lib/appliance/runtime-permissions.json");
+    assert_eq!(fs::read(&installed).unwrap(), policy);
+    assert_eq!(
+        fs::metadata(installed).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    let image = fs::read(output.join("image.iso")).unwrap();
+
+    fs::write(project.0.join("ignore-policy"), "").unwrap();
+    failure(
+        project.build(),
+        "backend did not install the requested runtime permissions",
+    );
+    assert_eq!(fs::read(output.join("image.iso")).unwrap(), image);
+
+    fs::remove_file(project.0.join("policy.json")).unwrap();
+    symlink("/etc/passwd", project.0.join("policy.json")).unwrap();
+    failure(project.build(), "path escapes");
+}
 
 #[test]
 fn build_runs_scoped_hooks_and_preserves_a_successful_image_on_post_build_failure() {

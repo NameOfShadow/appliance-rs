@@ -387,6 +387,7 @@ fn build(p: &Project, o: Options) -> Result<()> {
     let out = stage.path();
     ui::line("Phase", "pre_build");
     stage.hooks(p, false)?;
+    let policy = p.manifest.stage_runtime_permissions(&p.root, out)?;
     let os = prepare(p)?;
     ui::line("Backend", format!("{VERSION} at {}", os.display()));
     let commands = commands::Selection::load(p, &os)?;
@@ -485,6 +486,7 @@ fn build(p: &Project, o: Options) -> Result<()> {
         .env_remove("APPLIANCE_TYPED_BUILD_PLAN")
         .env_remove("APPLIANCE_SYSTEM_SPEC_DIR")
         .env_remove("APPLIANCE_GUEST_LIFECYCLE_MANIFEST")
+        .env_remove("APPLIANCE_RUNTIME_PERMISSIONS")
         .env("APPLIANCE_OUTPUT_DIR", out)
         .env("APPLIANCE_APPLETS", commands.list())
         .env("APPLIANCE_ROOTFS_HOOK", hook);
@@ -496,7 +498,25 @@ fn build(p: &Project, o: Options) -> Result<()> {
     if let Some(path) = &lifecycle {
         assemble.env("APPLIANCE_GUEST_LIFECYCLE_MANIFEST", path);
     }
+    if policy.is_some() {
+        assemble.env(
+            "APPLIANCE_RUNTIME_PERMISSIONS",
+            out.join("runtime-permissions.json"),
+        );
+    }
     run(&mut assemble)?;
+    if let Some(bytes) = &policy {
+        use std::os::unix::fs::MetadataExt;
+
+        let installed = out.join("rootfs/usr/lib/appliance/runtime-permissions.json");
+        if !installed
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.mode() & 0o7777 == 0o444)
+            || fs::read(installed).ok().as_deref() != Some(bytes)
+        {
+            return Err("backend did not install the requested runtime permissions; use a compatible backend".into());
+        }
+    }
     if let Some(path) = &lifecycle {
         let installed = out.join("rootfs/usr/lib/appliance/guest-lifecycle.json");
         if fs::read(installed).ok().as_deref() != Some(&fs::read(path)?) {

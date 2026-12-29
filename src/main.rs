@@ -884,6 +884,17 @@ fn main() {
         }
         return;
     }
+    if let [action, root] = args.as_slice()
+        && action == "--validate-runtime-permissions"
+    {
+        if let Err(error) =
+            access::runtime_permissions::Policy::validate_assembled(std::path::Path::new(root))
+        {
+            eprintln!("invalid runtime permissions: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args == ["--console-login"] {
         if let Err(error) = access::console() {
             eprintln!("appliance-init: console login failed: {error}");

@@ -8,6 +8,10 @@ to the format-2 schema, use TOML integers for `memory`, `cpus`, and
 Other existing settings keep their names and string types. The parser
 rejects unknown keys, duplicate declarations, and incompatible versions.
 
+Use the optional top-level `runtime-permissions` string in format 2 to
+select a project-local JSON policy for scoped guest read access. See the
+[guest access policy example](guest-access.md#delegate-read-access).
+
 ## Host commands
 
 Add optional step arrays to format 2.

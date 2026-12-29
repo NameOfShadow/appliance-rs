@@ -1,6 +1,12 @@
 use crate::{Result, lifecycle::Steps, spec};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::OpenOptions,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 
 const STRINGS: &[&str] = &[
     "name",
@@ -29,6 +35,7 @@ pub struct Manifest {
     pub spec: Option<spec::Spec>,
     pub python: Option<spec::Python>,
     pub guest: GuestLifecycle,
+    runtime_permissions: Option<PathBuf>,
 }
 
 impl Manifest {
@@ -43,6 +50,10 @@ impl Manifest {
         if format == 2 {
             manifest.steps.pre_build = take(&mut table, "pre_build")?.unwrap_or_default();
             manifest.steps.post_build = take(&mut table, "post_build")?.unwrap_or_default();
+            manifest.runtime_permissions = take(&mut table, "runtime-permissions")?;
+            if let Some(path) = &manifest.runtime_permissions {
+                crate::lifecycle::relative(path, "runtime-permissions")?;
+            }
             manifest.spec = take(&mut table, "spec")?;
             manifest.python = take(&mut table, "python")?;
             manifest.guest.first_boot = take(&mut table, "first_boot")?;
@@ -98,6 +109,33 @@ impl Manifest {
             values.insert(key, text);
         }
         Ok((manifest, values))
+    }
+
+    pub fn stage_runtime_permissions(&self, root: &Path, out: &Path) -> Result<Option<Vec<u8>>> {
+        let Some(source) = &self.runtime_permissions else {
+            return Ok(None);
+        };
+        let source = crate::lifecycle::scoped(root, source, "runtime-permissions")?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(&source)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err("runtime-permissions: expected a regular project file".into());
+        }
+        let limit = 64 * 1024;
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err("runtime-permissions: policy exceeds 64 KiB".into());
+        }
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(out.join("runtime-permissions.json"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))?;
+        Ok(Some(bytes))
     }
 
     pub fn declarative(&self) -> bool {

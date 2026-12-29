@@ -232,34 +232,78 @@ pub struct Policy(BTreeMap<u32, Vec<Grant>>);
 
 impl Policy {
     pub fn load(identity: &IdentitySpec) -> io::Result<Self> {
-        let path = Path::new("/usr/lib/appliance/runtime-permissions.json");
-        // Check the whole baked path. A writable parent could redirect or replace
-        // a read-only file before PID 1 opens it.
-        for directory in ["/usr", "/usr/lib", "/usr/lib/appliance"] {
-            match fs::symlink_metadata(directory) {
+        let Some(bytes) = Self::read(Path::new("/"), true)? else {
+            return Ok(Self::default());
+        };
+        Self::parse(&bytes, identity)
+    }
+
+    pub fn validate_assembled(root: &Path) -> io::Result<()> {
+        let Some(bytes) = Self::read(root, false)? else {
+            return Ok(());
+        };
+        let identity = Self::assembled_identity(root)?;
+        Self::parse(&bytes, &identity)?;
+        Ok(())
+    }
+
+    fn assembled_identity(root: &Path) -> io::Result<IdentitySpec> {
+        let default =
+            || IdentitySpec::new("Appliance OS", env!("CARGO_PKG_VERSION"), "appliance-os");
+        for directory in ["etc", "etc/appliance"] {
+            match fs::symlink_metadata(root.join(directory)) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err(io::Error::other("unsafe runtime policy identity directory")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(default()),
+                Err(error) => return Err(error),
+            }
+        }
+        let conf = root.join("etc/appliance/identity.conf");
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(conf)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(default()),
+            Err(error) => return Err(error),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("unsafe runtime policy identity file"));
+        }
+        let mut text = String::new();
+        (&file).read_to_string(&mut text)?;
+        IdentitySpec::parse(&text).map_err(io::Error::other)
+    }
+
+    fn read(root: &Path, runtime: bool) -> io::Result<Option<Vec<u8>>> {
+        // Image packing normalizes directory modes to 0755 and assigns root
+        // ownership. Check actual ownership and write protection in the guest.
+        for directory in ["usr", "usr/lib", "usr/lib/appliance"] {
+            match fs::symlink_metadata(root.join(directory)) {
                 Ok(metadata)
                     if metadata.is_dir()
-                        && metadata.uid() == 0
-                        && metadata.gid() == 0
-                        && metadata.mode() & 0o022 == 0 => {}
+                        && (!runtime
+                            || (metadata.uid() == 0
+                                && metadata.gid() == 0
+                                && metadata.mode() & 0o022 == 0)) => {}
                 Ok(_) => return Err(io::Error::other("unsafe runtime policy directory")),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(error),
             }
         }
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
+            .open(root.join("usr/lib/appliance/runtime-permissions.json"))
         {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let metadata = file.metadata()?;
         if !metadata.is_file()
-            || metadata.uid() != 0
-            || metadata.gid() != 0
+            || (runtime && (metadata.uid() != 0 || metadata.gid() != 0))
             || metadata.mode() & 0o7777 != 0o444
             || metadata.nlink() != 1
             || metadata.len() > MAX_POLICY_BYTES
@@ -268,7 +312,7 @@ impl Policy {
         }
         let mut bytes = Vec::new();
         file.take(MAX_POLICY_BYTES + 1).read_to_end(&mut bytes)?;
-        Self::parse(&bytes, identity)
+        Ok(Some(bytes))
     }
 
     pub(super) fn parse(bytes: &[u8], identity: &IdentitySpec) -> io::Result<Self> {
@@ -448,6 +492,54 @@ mod tests {
         ] {
             let op = Operation::parse(line).unwrap();
             assert!(!policy.allows(1100, Permission::Service, &op), "{line}");
+        }
+    }
+
+    #[test]
+    fn validates_policy_against_identity_written_by_sdk() {
+        use appliance_sdk::{ApplianceSpec, GroupSpec};
+        use std::os::unix::fs::PermissionsExt;
+
+        let id = fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
+        let root = std::env::temp_dir().join(format!("appliance-policy-{}", id.trim()));
+        fs::create_dir(&root).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            let identity = IdentitySpec::new("Test OS", "1", "test")
+                .group(GroupSpec::new("readers", 1100))
+                .account(AccountSpec::new("reader", 1100, 1100, AccountRole::Service));
+            ApplianceSpec::new("test")
+                .identity(identity)
+                .write_rootfs(&root)
+                .unwrap();
+            Policy::validate_assembled(&root).unwrap();
+
+            let dir = root.join("usr/lib/appliance");
+            fs::create_dir_all(&dir).unwrap();
+            let policy = dir.join("runtime-permissions.json");
+            for (json, valid) in [
+                (
+                    r#"{"version":1,"subjects":[{"account":"reader","uid":1100,"grants":[{"operation":"journal","service":"worker"}]}]}"#,
+                    true,
+                ),
+                (
+                    r#"{"version":1,"subjects":[{"account":"reader","uid":1101,"grants":[]}]}"#,
+                    false,
+                ),
+                ("{malformed", false),
+            ] {
+                fs::write(&policy, json).unwrap();
+                fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).unwrap();
+                assert!(Policy::validate_assembled(&root).is_err());
+                fs::set_permissions(&policy, fs::Permissions::from_mode(0o444)).unwrap();
+                assert_eq!(Policy::validate_assembled(&root).is_ok(), valid);
+                fs::remove_file(&policy).unwrap();
+            }
+            std::os::unix::fs::symlink("missing.json", policy).unwrap();
+            assert!(Policy::validate_assembled(&root).is_err());
+        });
+        fs::remove_dir_all(&root).unwrap();
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
         }
     }
 

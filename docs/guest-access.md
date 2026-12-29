@@ -92,18 +92,16 @@ stay running.
 
 ## Delegate read access
 
-Bake an optional version-1 JSON policy into
-`/usr/lib/appliance/runtime-permissions.json` as a root-owned regular file
-with mode `0444`. For example, add this file asset to the system spec for
-an appliance that declares the service account `reader` at UID 1100.
+In a format-2 `appliance.toml`, set the top-level `runtime-permissions` key
+before any TOML tables. The path is relative to the project. This example
+uses a system spec that declares the service account `reader` at UID 1100.
 
-```rust
-.file(RootfsFile::new(
-    "assets/runtime-permissions.json",
-    "/usr/lib/appliance/runtime-permissions.json",
-    0o444,
-))
+```toml
+format = 2
+runtime-permissions = "assets/runtime-permissions.json"
 ```
+
+Save the version-1 policy below at `assets/runtime-permissions.json`.
 
 ```json
 {
@@ -120,6 +118,13 @@ an appliance that declares the service account `reader` at UID 1100.
   ]
 }
 ```
+
+During `appliance build`, the backend validates the policy against the
+assembled identity configuration and packs it as a root-owned regular file
+with mode `0444` at `/usr/lib/appliance/runtime-permissions.json`. Existing
+SDK file assets at this path are also validated. Use one declaration for
+the policy. Projects that omit the optional policy keep their built-in
+permissions, including projects using format 1.
 
 PID 1 loads the policy once at access initialization. Each grant adds a
 read permission for one exact resource or for a named system-wide read

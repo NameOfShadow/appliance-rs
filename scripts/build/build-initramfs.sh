@@ -98,6 +98,21 @@ elif [[ -e "$ROOT/usr/lib/appliance/guest-lifecycle.json" || -L "$ROOT/usr/lib/a
   exit 1
 fi
 
+if [[ -n "${APPLIANCE_RUNTIME_PERMISSIONS:-}" ]]; then
+  policy="$ROOT/usr/lib/appliance/runtime-permissions.json"
+  if [[ -L "$ROOT/usr" || -L "$ROOT/usr/lib" || -L "$ROOT/usr/lib/appliance" ]]; then
+    echo "runtime permissions require real directories under /usr/lib/appliance" >&2
+    exit 1
+  fi
+  if [[ -e "$policy" || -L "$policy" ]]; then
+    echo "runtime-permissions conflicts with a rootfs policy asset" >&2
+    exit 1
+  fi
+  install -d -m 0755 "$ROOT/usr/lib/appliance"
+  install -m 0444 -T "$APPLIANCE_RUNTIME_PERMISSIONS" "$policy"
+fi
+"build/cargo/$TARGET/release/appliance-init" --validate-runtime-permissions "$ROOT"
+
 # Preserve baked defaults for explicit application/config migrations after bind mounts.
 mkdir -p "$ROOT/usr/lib/appliance/defaults"
 cp "$ROOT/etc/appliance/"*.conf "$ROOT/usr/lib/appliance/defaults/"
