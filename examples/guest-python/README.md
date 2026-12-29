@@ -32,6 +32,17 @@ the appliance, copy `python/appliance_runtime.py` into the appropriate
 application directory before generating the inventory and grant the caller
 the relevant runtime permissions.
 
+With the directory that holds the SDK on Python's import path, run this from
+an authorized guest session to inspect the lifecycle plan:
+
+```sh
+PYTHONPATH=/opt/appliance-python/app /opt/appliance-python/bin/python3 -c \
+  'from appliance_runtime import ControlClient; print(ControlClient().lifecycle_plan())'
+```
+
+See the [Python runtime SDK guide](../../docs/runtime-sdk.md#python-runtime-client)
+for lifecycle changes and installed A/B update operations.
+
 ## FastAPI and Uvicorn
 
 To use [asgi.py](asgi.py), prepare the same guest tree with CPython 3.12

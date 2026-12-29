@@ -223,3 +223,40 @@ control.control(ServiceAction.RESTART, "guest-python")
 A control admission acknowledges the request. Poll status or metrics to
 observe the resulting state. Transport errors propagate as `OSError`.
 Server rejections and malformed replies raise `ControlError`.
+
+### Lifecycle and installed updates
+
+Use `lifecycle_plan()` to inspect desired and observed resources. Apply the
+returned revision with `lifecycle_apply(plan.revision)` and inspect each
+entry's outcome, which can include an accepted asynchronous transition.
+`lifecycle_retry(job_id)` records approval to retry a failed first-boot job on
+the next boot.
+
+```python
+plan = control.lifecycle_plan()
+for entry in plan.entries:
+    print(entry.id, entry.observed.status.value, entry.observed.detail)
+
+# After reviewing the plan and deciding to apply it:
+report = control.lifecycle_apply(plan.revision)
+for entry in report.entries:
+    print(entry.id, entry.outcome.value, entry.detail)
+```
+
+On an installed A/B guest, use `update_status()` to inspect the running slot,
+trial state, worker state, and last outcome. Put the signed bundle in the
+[update inbox](signed-updates.md) before calling `update_stage(bundle_id)`.
+`update_stage()`, `update_arm()`, and `update_discard()` return
+`UpdateAccepted` once the worker admits the request. Coordinate mutations among
+callers because status describes the most recent operation and carries no
+request ID. Poll until `busy` is false, match `last.action` to the submitted
+operation, and inspect `last.outcome.error`. Before rebooting after an arm,
+also confirm the pending slot phase is `UpdatePhase.ARMED`.
+
+Lifecycle and update operations require the existing
+[server permissions](guest-access.md). Invalid arguments raise `ValueError`
+before socket access. A server rejection raises `ControlRejected` and an
+invalid lifecycle or update reply raises `InvalidControlReply`. Both extend
+`ControlError`. The client bounds the reply to 48 KiB and uses a two-second
+default deadline per exchange. A transport failure can leave admission
+uncertain. Inspect guest state before retrying a mutation.
