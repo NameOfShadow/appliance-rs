@@ -102,8 +102,8 @@ impl Access {
             None => BTreeMap::new(),
         };
         let policy = Policy::load(&identity).unwrap_or_else(|error| {
-            eprintln!("appliance-init: runtime permission grants disabled: {error}");
-            Policy::default()
+            eprintln!("appliance-init: invalid runtime permission policy; management is read-only: {error}");
+            Policy::read_only()
         });
         let access = Self {
             identity,
@@ -291,15 +291,37 @@ impl Access {
         self.policy.allows(uid, self.permission(uid), operation)
     }
 
+    pub fn baked_service(&self, name: &str) -> Option<&appliance_sdk::ServiceSpec> {
+        self.policy.baked_service(name)
+    }
+
     #[cfg(test)]
-    pub(crate) fn for_control_test(identity: IdentitySpec, policy: &[u8]) -> Self {
+    pub(crate) fn for_control_test(
+        identity: IdentitySpec,
+        policy: &[u8],
+        services: &appliance_sdk::ServiceConfig,
+    ) -> Self {
+        let mut policy = Policy::parse(policy, &identity).unwrap();
+        policy.bind_services(services).unwrap();
         Self {
-            policy: Policy::parse(policy, &identity).unwrap(),
+            policy,
             identity,
             credentials: BTreeMap::new(),
             persisted: None,
             next_rotation: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enroll_for_control_test(&mut self, name: &str, state: PathBuf) {
+        self.credentials.insert(
+            name.into(),
+            Credential {
+                hash: format!("{ALGORITHM}{}${}", "a".repeat(16), "b".repeat(86)),
+                locked: false,
+            },
+        );
+        self.persisted = Some(state);
     }
 
     pub fn caller(&self, uid: u32) -> String {

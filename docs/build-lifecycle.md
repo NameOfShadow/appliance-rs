@@ -9,7 +9,8 @@ Other existing settings keep their names and string types. The parser
 rejects unknown keys, duplicate declarations, and incompatible versions.
 
 Use the optional top-level `runtime-permissions` string in format 2 to
-select a project-local JSON policy for scoped guest read access. See the
+select a project-local JSON policy for scoped guest read access and
+mutation permissions. See the
 [guest access policy example](guest-access.md#delegate-read-access).
 
 ## Host commands

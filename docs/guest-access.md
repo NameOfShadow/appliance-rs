@@ -132,8 +132,10 @@ listed below. The account name and UID must match an image-declared service
 or login account. A login account must also be enrolled and unlocked at the
 time of each request. The 64 KiB policy limit, file ownership and mode,
 directory ownership and write protection, and schema are checked at load.
-If a policy is absent or invalid, built-in permissions apply and no custom
-grants take effect. An invalid policy is reported at guest startup.
+An absent policy uses built-in permissions. If a policy is present but
+cannot be loaded or validated, PID 1 reports the error, disables custom
+grants, and limits management to the built-in reads and self-service
+password rotation.
 
 To change grants, supply the policy in the next image. The socket exposes
 no operation to change policy. On installed systems the managed signed
@@ -141,6 +143,61 @@ update interface uses a bundle ID to stage a verified image in the inactive
 slot. The request has no destination path or slot override. Administrator
 and UID 0 peers are subject to the same stage, arm and discard contract.
 Trial confirmation belongs to the supervisor health gate.
+
+## Configure mutations
+
+Version 2 requires a `mutation-mode` and accepts the same read grants as
+version 1. The control socket wire format stays at v1.
+
+| Mutation mode | Who can issue management mutations |
+| --- | --- |
+| `read-only` | All peers, including UID 0, are limited to their permitted reads and self-service password rotation. |
+| `admin-only` | Active administrators and UID 0 use the built-in mutation permissions. |
+| `custom` | The built-in administrator and UID 0 permissions still apply. An active login or declared service account can also use its exact service action grants. |
+
+For a read-only image, use
+`{"version":2,"mutation-mode":"read-only","subjects":[]}`. Read access
+still follows the account role and explicit read grants. The read-only
+mode blocks socket-driven service control, account locking and unlocking,
+poweroff, lifecycle apply and retry, and signed update stage, arm and
+discard. It also disables the legacy live network reload signal. Automatic
+supervision, boot-time lifecycle work, health-based trial confirmation,
+trusted-console enrollment, and ACPI power events continue. An active
+login can still rotate its own password by presenting the current one.
+Set the mode at build time. For installed systems, plan for
+[trusted offline recovery](signed-updates.md) before choosing read-only,
+since changing modes requires booting a different image.
+
+This version-2 policy allows the service account `operator` at UID 1100 to
+read the status of `worker` and request its restart.
+
+```json
+{
+  "version": 2,
+  "mutation-mode": "custom",
+  "subjects": [
+    {
+      "account": "operator",
+      "uid": 1100,
+      "grants": [
+        {"operation": "service-status", "service": "worker"},
+        {"operation": "service-control", "action": "restart", "service": "worker"}
+      ]
+    }
+  ]
+}
+```
+
+Each `service-control` grant names exactly one action (`start`, `stop`,
+or `restart`) and one service. The build requires a restart-supervised
+application service with an explicit nonzero UID and GID and no declared
+dependents. The console, network manager and development broker are
+reserved. PID 1 also checks that the running service definition matches
+the baked configuration, has no live dependents, and is outside the
+installed boot health gate. Configuration drift and lifecycle recovery
+block delegated mutations. The account name and UID must remain stable
+between images. Only a parsed, authorized request can reach the supervisor,
+which uses the service's configured executable and arguments.
 
 ## Control socket v1
 
@@ -150,7 +207,7 @@ per connection. Replies begin with `OK ` or `ERR `. The legacy service
 commands retain their wire format. Unknown versions, unknown operations and
 malformed requests are denied before dispatch, including for UID 0.
 
-| Request | Built-in permission | Optional read grant | Successful reply |
+| Request | Built-in permission | Optional policy grant | Successful reply |
 | --- | --- | --- | --- |
 | `v1 whoami` | UID 0, active login, or declared service | | `OK v1 UID NAME` |
 | `v1 password` with binary payload | Active enrolled login with persistent storage | | `OK v1 accepted` |
@@ -158,7 +215,7 @@ malformed requests are denied before dispatch, including for UID 0.
 | `v1 account lock NAME`, `v1 account unlock NAME` | Administrator or UID 0 | | `OK v1 NAME ROLE STATE` |
 | `v1 poweroff` | Administrator or UID 0 | | `OK v1 accepted` |
 | `status SERVICE` | Administrator or UID 0 | `service-status` with exact `service` | `OK SERVICE PID STATE` |
-| `start SERVICE`, `stop SERVICE`, `restart SERVICE` | Administrator or UID 0. Only UID 0 can mutate `console`, `network`, and `@guest-exec` | | `OK accepted` or `OK already running` |
+| `start SERVICE`, `stop SERVICE`, `restart SERVICE` | Administrator or UID 0. Only UID 0 can mutate `console`, `network`, and `@guest-exec` | `service-control` in custom mode with exact `action` and `service` | `OK accepted` or `OK already running` |
 | `v1 journal SERVICE LEVEL SINCE LIMIT` | Administrator or UID 0 | `journal` with exact `service` | `OK v1 journal` followed by record lines |
 | `v1 metrics system` | Administrator or UID 0 | `system-metrics` | `OK v1` with system metrics fields |
 | `v1 metrics service SERVICE` | Administrator or UID 0 | `service-metrics` with exact `service` | `OK v1` with service metrics fields |

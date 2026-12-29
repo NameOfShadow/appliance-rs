@@ -1,5 +1,6 @@
+use appliance_init::guest_lifecycle::protected_service;
 use appliance_sdk::{
-    AccountRole, IdentitySpec,
+    AccountRole, IdentitySpec, ServiceConfig, ServicePolicy, ServiceSpec,
     identity::valid_account_name,
     observe::{JournalFilter, MAX_RECORDS, Severity, valid_service},
 };
@@ -23,7 +24,8 @@ pub enum Permission {
     Denied,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
 pub enum ServiceAction {
     Start,
     Stop,
@@ -126,6 +128,17 @@ impl<'a> Operation<'a> {
         Ok(operation)
     }
 
+    /// Self-service password rotation is also available on read-only images.
+    pub fn is_management_mutation(&self) -> bool {
+        use Operation::*;
+        match self {
+            Whoami | Password | AccountStatus(_) | Journal(_) | SystemMetrics
+            | ServiceMetrics(_) | ServiceStatus(_) | LifecyclePlan | UpdateStatus => false,
+            AccountLock(..) | Poweroff | ServiceControl(..) | LifecycleApply(_)
+            | LifecycleRetry(_) | UpdateStage(_) | UpdateArm | UpdateDiscard => true,
+        }
+    }
+
     /// The built-in authorization matrix, including the no-policy legacy baseline.
     pub fn allowed_by_role(&self, permission: Permission) -> bool {
         use Operation::*;
@@ -133,9 +146,7 @@ impl<'a> Operation<'a> {
         match self {
             Whoami => permission != Denied,
             Password => matches!(permission, Administrator | Login),
-            ServiceControl(_, name) if appliance_init::guest_lifecycle::protected_service(name) => {
-                permission == Root
-            }
+            ServiceControl(_, name) if protected_service(name) => permission == Root,
             AccountStatus(_) | Journal(_) | SystemMetrics | ServiceMetrics(_)
             | ServiceStatus(_) | LifecyclePlan | UpdateStatus | AccountLock(..) | Poweroff
             | ServiceControl(..) | LifecycleApply(_) | LifecycleRetry(_) | UpdateStage(_)
@@ -173,17 +184,29 @@ fn valid_bundle_id(value: &str) -> bool {
 #[derive(Deserialize, Eq, PartialEq)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Grant {
-    AccountStatus { account: String },
-    Journal { service: String },
+    AccountStatus {
+        account: String,
+    },
+    Journal {
+        service: String,
+    },
     SystemMetrics {},
-    ServiceMetrics { service: String },
-    ServiceStatus { service: String },
+    ServiceMetrics {
+        service: String,
+    },
+    ServiceStatus {
+        service: String,
+    },
+    ServiceControl {
+        action: ServiceAction,
+        service: String,
+    },
     LifecyclePlan {},
     UpdateStatus {},
 }
 
 impl Grant {
-    fn valid(&self, identity: &IdentitySpec) -> bool {
+    fn valid(&self, identity: &IdentitySpec, mode: MutationMode) -> bool {
         match self {
             Self::AccountStatus { account } => identity
                 .accounts
@@ -192,6 +215,11 @@ impl Grant {
             Self::Journal { service }
             | Self::ServiceMetrics { service }
             | Self::ServiceStatus { service } => valid_service(service),
+            Self::ServiceControl { service, .. } => {
+                mode == MutationMode::Custom
+                    && valid_service(service)
+                    && !protected_service(service)
+            }
             Self::SystemMetrics {} | Self::LifecyclePlan {} | Self::UpdateStatus {} => true,
         }
     }
@@ -204,6 +232,10 @@ impl Grant {
             }
             (Self::ServiceMetrics { service }, Operation::ServiceMetrics(name))
             | (Self::ServiceStatus { service }, Operation::ServiceStatus(name)) => service == name,
+            (
+                Self::ServiceControl { action, service },
+                Operation::ServiceControl(request_action, name),
+            ) => action == request_action && service == name,
             (Self::SystemMetrics {}, Operation::SystemMetrics)
             | (Self::LifecyclePlan {}, Operation::LifecyclePlan)
             | (Self::UpdateStatus {}, Operation::UpdateStatus) => true,
@@ -224,18 +256,42 @@ struct Subject {
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
     version: u32,
+    #[serde(default, rename = "mutation-mode")]
+    mode: MutationMode,
     subjects: Vec<Subject>,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum MutationMode {
+    #[default]
+    #[serde(skip)]
+    Legacy,
+    ReadOnly,
+    AdminOnly,
+    Custom,
+}
+
 #[derive(Default)]
-pub struct Policy(BTreeMap<u32, Vec<Grant>>);
+pub struct Policy {
+    mode: MutationMode,
+    subjects: BTreeMap<u32, Vec<Grant>>,
+    services: BTreeMap<String, ServiceSpec>,
+}
 
 impl Policy {
     pub fn load(identity: &IdentitySpec) -> io::Result<Self> {
         let Some(bytes) = Self::read(Path::new("/"), true)? else {
             return Ok(Self::default());
         };
-        Self::parse(&bytes, identity)
+        let mut policy = Self::parse(&bytes, identity)?;
+        if policy.has_service_grants() {
+            let config = appliance_init::guest_lifecycle::read_services(Path::new(
+                "/usr/lib/appliance/defaults",
+            ))?;
+            policy.bind_services(&config)?;
+        }
+        Ok(policy)
     }
 
     pub fn validate_assembled(root: &Path) -> io::Result<()> {
@@ -243,7 +299,12 @@ impl Policy {
             return Ok(());
         };
         let identity = Self::assembled_identity(root)?;
-        Self::parse(&bytes, &identity)?;
+        let mut policy = Self::parse(&bytes, &identity)?;
+        if policy.has_service_grants() {
+            let config = crate::read_service_config(&root.join("etc/appliance"))
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            policy.bind_services(&config)?;
+        }
         Ok(())
     }
 
@@ -320,8 +381,14 @@ impl Policy {
             return Err(io::Error::other("runtime policy exceeds size limit"));
         }
         let file: PolicyFile = serde_json::from_slice(bytes).map_err(io::Error::other)?;
-        if file.version != 1 {
-            return Err(io::Error::other("unsupported runtime policy version"));
+        match (file.version, file.mode) {
+            (1, MutationMode::Legacy) => {}
+            (2, MutationMode::ReadOnly | MutationMode::AdminOnly | MutationMode::Custom) => {}
+            _ => {
+                return Err(io::Error::other(
+                    "invalid runtime policy version or mutation-mode",
+                ));
+            }
         }
         let mut subjects = BTreeMap::new();
         for subject in file.subjects {
@@ -335,7 +402,7 @@ impl Policy {
                 return Err(io::Error::other("invalid runtime policy subject"));
             }
             if subject.grants.iter().enumerate().any(|(index, grant)| {
-                !grant.valid(identity) || subject.grants[..index].contains(grant)
+                !grant.valid(identity, file.mode) || subject.grants[..index].contains(grant)
             }) {
                 return Err(io::Error::other(
                     "invalid or duplicate runtime policy grant",
@@ -345,16 +412,74 @@ impl Policy {
                 return Err(io::Error::other("duplicate runtime policy subject"));
             }
         }
-        Ok(Self(subjects))
+        Ok(Self {
+            mode: file.mode,
+            subjects,
+            services: BTreeMap::new(),
+        })
+    }
+
+    pub fn read_only() -> Self {
+        Self {
+            mode: MutationMode::ReadOnly,
+            ..Self::default()
+        }
+    }
+
+    fn has_service_grants(&self) -> bool {
+        self.subjects
+            .values()
+            .flatten()
+            .any(|grant| matches!(grant, Grant::ServiceControl { .. }))
+    }
+
+    pub(super) fn bind_services(&mut self, config: &ServiceConfig) -> io::Result<()> {
+        for grant in self.subjects.values().flatten() {
+            let Grant::ServiceControl { service, .. } = grant else {
+                continue;
+            };
+            let Some(spec) = config.services().iter().find(|spec| {
+                spec.name() == service
+                    && spec.policy() == ServicePolicy::Restart
+                    && spec
+                        .options()
+                        .identity
+                        .is_some_and(|(uid, gid)| uid != 0 && gid != 0)
+                    && !config
+                        .services()
+                        .iter()
+                        .any(|dependent| dependent.options().after.contains(service))
+            }) else {
+                return Err(io::Error::other(format!(
+                    "delegated service {service} must be a non-root restart service with no dependents"
+                )));
+            };
+            self.services.insert(service.clone(), spec.clone());
+        }
+        Ok(())
     }
 
     pub fn allows(&self, uid: u32, permission: Permission, operation: &Operation<'_>) -> bool {
-        operation.allowed_by_role(permission)
-            || (matches!(permission, Permission::Login | Permission::Service)
-                && self
-                    .0
-                    .get(&uid)
-                    .is_some_and(|grants| grants.iter().any(|grant| grant.matches(operation))))
+        if self.mode == MutationMode::ReadOnly && operation.is_management_mutation() {
+            return false;
+        }
+        if operation.allowed_by_role(permission) {
+            return true;
+        }
+        if let Operation::ServiceControl(_, name) = operation
+            && !self.services.contains_key(*name)
+        {
+            return false;
+        }
+        matches!(permission, Permission::Login | Permission::Service)
+            && self
+                .subjects
+                .get(&uid)
+                .is_some_and(|grants| grants.iter().any(|grant| grant.matches(operation)))
+    }
+
+    pub fn baked_service(&self, name: &str) -> Option<&ServiceSpec> {
+        self.services.get(name)
     }
 }
 
@@ -509,6 +634,11 @@ mod tests {
                 .account(AccountSpec::new("reader", 1100, 1100, AccountRole::Service));
             ApplianceSpec::new("test")
                 .identity(identity)
+                .service(ServiceSpec::restart("worker", "/usr/bin/worker").user(1100, 1100))
+                .service(ServiceSpec::restart("prepare", "/usr/bin/prepare").user(1100, 1100))
+                .service(ServiceSpec::restart("dependent", "/usr/bin/dependent").after("prepare"))
+                .service(ServiceSpec::restart("privileged", "/usr/bin/privileged"))
+                .service(ServiceSpec::once("job", "/usr/bin/job").user(1100, 1100))
                 .write_rootfs(&root)
                 .unwrap();
             Policy::validate_assembled(&root).unwrap();
@@ -516,7 +646,22 @@ mod tests {
             let dir = root.join("usr/lib/appliance");
             fs::create_dir_all(&dir).unwrap();
             let policy = dir.join("runtime-permissions.json");
+            let custom = |name| {
+                format!(
+                    r#"{{"version":2,"mutation-mode":"custom","subjects":[{{"account":"reader","uid":1100,"grants":[{{"operation":"service-control","service":"{name}","action":"restart"}}]}}]}}"#
+                )
+            };
+            let worker = custom("worker");
+            let dependency = custom("prepare");
+            let privileged = custom("privileged");
+            let job = custom("job");
+            let missing = custom("missing");
             for (json, valid) in [
+                (worker.as_str(), true),
+                (dependency.as_str(), false),
+                (privileged.as_str(), false),
+                (job.as_str(), false),
+                (missing.as_str(), false),
                 (
                     r#"{"version":1,"subjects":[{"account":"reader","uid":1100,"grants":[{"operation":"journal","service":"worker"}]}]}"#,
                     true,
@@ -553,6 +698,10 @@ mod tests {
         ));
         for json in [
             r#"{"version":2,"subjects":[]}"#,
+            r#"{"version":2,"mutation-mode":null,"subjects":[]}"#,
+            r#"{"version":2,"mutation-mode":"legacy","subjects":[]}"#,
+            r#"{"version":2,"mutation-mode":"unrestricted","subjects":[]}"#,
+            r#"{"version":1,"mutation-mode":"admin-only","subjects":[]}"#,
             r#"{"version":1,"subjects":[],"root":true}"#,
             r#"{"version":1,"subjects":[{"account":"admin","uid":1000,"grants":[]}]}"#,
             r#"{"version":1,"subjects":[{"account":"reader","uid":1101,"grants":[]}]}"#,
@@ -560,7 +709,29 @@ mod tests {
         ] {
             assert!(Policy::parse(json.as_bytes(), &identity).is_err(), "{json}");
         }
+        for (mode, action, service) in [
+            ("read-only", "restart", "worker"),
+            ("admin-only", "restart", "worker"),
+            ("custom", "*", "worker"),
+            ("custom", "exec", "worker"),
+            ("custom", "restart", "*"),
+            ("custom", "restart", "network"),
+            ("custom", "restart", "console"),
+            ("custom", "stop", "@guest-exec"),
+        ] {
+            let json = format!(
+                r#"{{"version":2,"mutation-mode":"{mode}","subjects":[{{"account":"reader","uid":1100,"grants":[{{"operation":"service-control","action":"{action}","service":"{service}"}}]}}]}}"#
+            );
+            assert!(Policy::parse(json.as_bytes(), &identity).is_err(), "{json}");
+        }
+        let write = Operation::parse("restart worker").unwrap();
+        let fallback = Policy::read_only();
+        assert!(!fallback.allows(0, Permission::Root, &write));
+        assert!(!fallback.allows(1000, Permission::Administrator, &write));
+        assert!(fallback.allows(1000, Permission::Administrator, &Operation::Password));
+
         for grants in [
+            r#"[{"operation":"service-control","service":"worker","action":"restart"}]"#,
             r#"[{"operation":"journal","service":"*"}]"#,
             r#"[{"operation":"journal"}]"#,
             r#"[{"operation":"account-lock","account":"admin"}]"#,

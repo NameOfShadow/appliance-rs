@@ -428,6 +428,14 @@ impl Runtime {
         guard_data_markers(config.data_schema, identity)
     }
 
+    pub fn requires_service(&self, name: &str) -> bool {
+        self.handoff
+            .installation
+            .required_services
+            .iter()
+            .any(|service| service == name)
+    }
+
     pub fn check_health(&mut self, storage: bool, lifecycle: bool, services: &[crate::Service]) {
         let Some(trial) = &self.handoff.trial else {
             return;

@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use access::runtime_permissions::Operation;
+use access::{
+    Permission,
+    runtime_permissions::{Operation, ServiceAction},
+};
 use appliance_sdk::{
     ServiceConfig, ServiceOptions, ServicePolicy, StorageConfig, StoragePolicy, dependency_layers,
 };
@@ -461,8 +464,15 @@ fn configured_hostname() -> String {
     }
 }
 
-fn handle_control_requests(services: &mut [Service], journal: &mut journal::Journal) {
+fn handle_control_requests(
+    services: &mut [Service],
+    journal: &mut journal::Journal,
+    access: Option<&access::Access>,
+) {
     if !NETWORK_RESTART_REQUESTED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if !network_reload_allowed(access) {
         return;
     }
     let Some(service) = services
@@ -473,6 +483,15 @@ fn handle_control_requests(services: &mut [Service], journal: &mut journal::Jour
         return;
     };
     service.request("restart", journal);
+}
+
+fn network_reload_allowed(access: Option<&access::Access>) -> bool {
+    access.is_some_and(|access| {
+        access.allows(
+            0,
+            &Operation::ServiceControl(ServiceAction::Restart, "network"),
+        )
+    })
 }
 
 extern "C" fn request_poweroff(_: c_int) {
@@ -585,7 +604,6 @@ fn process_service_control(
     lifecycle: &guest_lifecycle_runtime::Lifecycle,
     installed: Option<&mut installed_boot_runtime::Runtime>,
 ) {
-    use access::Permission;
     use std::io::{Read, Write};
     let mut installed = installed;
     for _ in 0..8 {
@@ -640,7 +658,10 @@ fn process_service_control(
             continue;
         };
         if &bytes[..=end] == appliance_sdk::access::PASSWORD_HEADER {
-            if !Operation::Password.allowed_by_role(permission) {
+            if !access
+                .as_ref()
+                .is_some_and(|access| access.allows(uid, &Operation::Password))
+            {
                 let _ = stream
                     .write_all(b"ERR password change requires an active enrolled login account\n");
                 continue;
@@ -672,7 +693,7 @@ fn process_service_control(
             .and_then(Operation::parse)
             .and_then(|operation| {
                 let allowed = access.as_ref().map_or_else(
-                    || operation.allowed_by_role(permission),
+                    || !operation.is_management_mutation() && operation.allowed_by_role(permission),
                     |access| access.allows(uid, &operation),
                 );
                 if !allowed {
@@ -713,7 +734,7 @@ fn dispatch_control(
 
     let unavailable = || Error::other("guest access unavailable");
     let unknown_service = || Error::other("unknown service");
-    let update = |args: &[&str]| {
+    let update = |installed: Option<&mut installed_boot_runtime::Runtime>, args: &[&str]| {
         installed
             .ok_or_else(|| Error::other("installed boot is required"))?
             .control(args)
@@ -751,6 +772,43 @@ fn dispatch_control(
             ))
         }
         ServiceControl(action, name) => {
+            let delegated = access.as_ref().is_some_and(|access| {
+                matches!(
+                    access.permission(uid),
+                    Permission::Login | Permission::Service
+                )
+            });
+            if delegated {
+                // A persisted definition may reuse a name or add new dependents.
+                let baked = access
+                    .as_ref()
+                    .and_then(|access| access.baked_service(name));
+                let matches_baked = baked.is_some_and(|spec| {
+                    services.iter().any(|live| {
+                        live.name == name
+                            && live.program == spec.program()
+                            && live.args == spec.arguments()
+                            && live.policy() == spec.policy()
+                            && &live.options == spec.options()
+                    })
+                });
+                if !matches_baked
+                    || !lifecycle.ready
+                    || lifecycle.job_service(name)
+                    || services.iter().any(|service| {
+                        service
+                            .options
+                            .after
+                            .iter()
+                            .any(|dependency| dependency == name)
+                    })
+                    || installed
+                        .as_ref()
+                        .is_some_and(|runtime| runtime.requires_service(name))
+                {
+                    return Err(Error::other("access denied"));
+                }
+            }
             let service = services
                 .iter_mut()
                 .find(|s| s.name == name)
@@ -766,10 +824,10 @@ fn dispatch_control(
             lifecycle.control(&["apply", revision], services, access, journal)
         }
         LifecycleRetry(id) => lifecycle.control(&["retry", id], services, access, journal),
-        UpdateStatus => update(&["status"]),
-        UpdateStage(bundle) => update(&["stage", bundle]),
-        UpdateArm => update(&["arm"]),
-        UpdateDiscard => update(&["discard"]),
+        UpdateStatus => update(installed, &["status"]),
+        UpdateStage(bundle) => update(installed, &["stage", bundle]),
+        UpdateArm => update(installed, &["arm"]),
+        UpdateDiscard => update(installed, &["discard"]),
         Password => Err(Error::other("password rotation requires a binary frame")),
     }
 }
@@ -809,7 +867,7 @@ fn supervise(
                 installed.as_mut(),
             );
         }
-        handle_control_requests(&mut services, &mut journal);
+        handle_control_requests(&mut services, &mut journal, access.as_ref());
         supervision::reap(&mut services, &mut journal);
         for service in &mut services {
             service.poll(Instant::now(), &mut journal);
@@ -1080,7 +1138,9 @@ fn main() {
             ServiceOptions::default(),
         );
     }
-    if services.iter().any(|service| service.name == "network") {
+    if services.iter().any(|service| service.name == "network")
+        && network_reload_allowed(access.as_ref())
+    {
         enable_network_reload_signal();
     }
     if STORAGE_MOUNTED.load(Ordering::SeqCst)
