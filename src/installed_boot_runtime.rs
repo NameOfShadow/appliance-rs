@@ -250,7 +250,12 @@ fn receive(fd: i32) -> Result<Handoff> {
     let file = unsafe { File::from_raw_fd(fd) };
     use std::io::Seek;
     (&file).rewind()?;
-    read_json(file)
+    // A receipt combines the coordinator policy and a separately signed trial
+    // release, plus the attempt and descriptor metadata.
+    Ok(serde_json::from_slice(&bounded_read(
+        file,
+        3 * MAX_MANIFEST_BYTES,
+    )?)?)
 }
 
 fn guard_migrations(root: &Path) -> Result<()> {
@@ -654,4 +659,30 @@ fn stage(store: &SlotStore, running: Slot, id: &str, schema: u32) -> Result<()> 
         prefix.as_slice().chain(image),
     )?;
     Ok(())
+}
+
+#[test]
+fn sealed_handoff_fits_both_policy_and_large_trial() {
+    use std::os::fd::IntoRawFd;
+    let product = serde_json::json!({"id":"org.test", "channel":"stable", "arch":"x86_64"});
+    let handoff: Handoff = serde_json::from_value(serde_json::json!({
+        "installation": {
+            "policy": {"product":product, "boot_abi":1, "max_image_bytes":1024,
+                       "keys":vec!["a".repeat(64); 16]},
+            "system_device":"/dev/vda", "data_device":"/dev/vdb",
+            "data_schema":1, "required_services":["worker"]
+        },
+        "slot":"B", "watchdog":4,
+        "trial": {
+            "slot":"B", "product":product, "attempt":vec![255_u8; 32],
+            "release":{"sequence":2, "system":format!("2.0.0+{}", "x".repeat(15400)), "application":"1.0.0"}
+        }
+    })).unwrap();
+    let file = seal_receipt(&handoff).unwrap();
+    assert!(file.metadata().unwrap().len() > MAX_MANIFEST_BYTES);
+    let received = receive(file.into_raw_fd()).unwrap();
+    assert_eq!(
+        serde_json::to_value(received).unwrap(),
+        serde_json::to_value(handoff).unwrap()
+    );
 }

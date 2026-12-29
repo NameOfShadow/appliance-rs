@@ -15,7 +15,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 const STATE_FILE: &str = "slots.json";
-const MAX_STATE_BYTES: u64 = 32 * 1024;
+// The good image, pending image and release floor can each carry a full
+// manifest-sized release. Reserve another unit for slot and migration metadata.
+const MAX_STATE_BYTES: u64 = 4 * crate::signed_update::MAX_MANIFEST_BYTES;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Slot {

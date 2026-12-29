@@ -400,3 +400,21 @@ fn corrupt_state_blocks_boot_and_cannot_be_reinitialized() {
     assert!(fixture.stage(Slot::A, 2, "2.0.0").is_err());
     assert!(fixture.store.initialize(release(1, "1.0.0"), 7).is_err());
 }
+
+#[test]
+fn consecutive_large_signed_releases_fit_all_slot_transitions() {
+    let fixture = Fixture::new();
+    let mut running = Slot::A;
+    for sequence in 2..=3 {
+        let version = format!("{sequence}.0.0+{}", "x".repeat(7700));
+        running = fixture.stage(running, sequence, &version).unwrap();
+        fixture.store.activate().unwrap();
+        let selection = fixture.store.select_for_boot().unwrap();
+        assert_eq!(selection.slot, running);
+        fixture
+            .store
+            .confirm_healthy(running, &selection.trial.unwrap())
+            .unwrap();
+    }
+    assert_eq!(fixture.store.status().unwrap().highest_accepted.sequence, 3);
+}
