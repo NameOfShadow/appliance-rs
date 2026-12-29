@@ -1245,6 +1245,7 @@ fn dispatch() -> Result<()> {
 }
 
 fn run_command(args: &[String]) -> Result<()> {
+    const USAGE: &str = "usage: appliance run [--provider virtualbox|qemu] [--recreate]";
     let mut provider = "virtualbox";
     let mut recreate = false;
     let mut development = false;
@@ -1277,9 +1278,7 @@ fn run_command(args: &[String]) -> Result<()> {
                     .next()
                     .ok_or("--provider requires virtualbox or qemu")?
             }
-            _ => {
-                return Err("usage: appliance run [--provider virtualbox|qemu] [--recreate]".into());
-            }
+            _ => return Err(USAGE.into()),
         }
     }
     let project = Project::load()?;
