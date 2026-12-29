@@ -24,7 +24,7 @@ The local 0.4.0 candidate ISO was assembled on NixOS using verified cached kerne
 
 Earlier integrated 0.4 candidates exercised FastAPI with native musl Python dependencies and checked the three permission modes over real guest sockets. Local installed-guest tests exercised a healthy schema change, interrupted migration and restore, corrupt-backup rejection, and the failed-health watchdog. The watchdog rebooted into recovery, and offline restore recovered the original data bytes while preserving the accepted release sequence.
 
-Full native Debian VM image acceptance and the hosted **Release Build** on the final commit are pending. The hosted build must verify all four kernel profiles and the QEMU workload before its exact-commit artifacts can be published.
+A native Debian 13 VM also verified cached backend installation and passed `appliance doctor --build --format iso`. The host I/O guard stopped the image build during compilation, so native Debian ISO assembly and export remain unverified. The hosted **Release Build** on the final commit is also pending. The hosted build must verify all four kernel profiles and the QEMU workload before its exact-commit artifacts can be published.
 
 ## Release artifacts
 
